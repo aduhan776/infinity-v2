@@ -85,6 +85,30 @@ const AiTests = ({ onStartTest }) => {
   const [topicNeg, setTopicNeg] = useState('0.5');
   const [topicType, setTopicType] = useState('Objective');
 
+  // --- STANDARD MOCK TEST (official exam-pattern presets) ---
+  // Its own state only: it never reads or writes the Customized Test form
+  // (testTitle, full*, aiSections, sec*, ...). A loaded pattern is shown as an
+  // editable summary and handed to handleGenerateFullTest as a blueprint.
+  const [qsQuery, setQsQuery] = useState('');
+  const [qsMatch, setQsMatch] = useState(''); // '', 'single', 'multiple', 'none'
+  const [qsResults, setQsResults] = useState([]);
+  const [qsSearching, setQsSearching] = useState(false);
+  const [qsError, setQsError] = useState('');
+  const [qsList, setQsList] = useState([]);
+  const [qsListLoading, setQsListLoading] = useState(false);
+  const [qsListError, setQsListError] = useState('');
+  const [qsPatternLoading, setQsPatternLoading] = useState(false);
+  const [presetPattern, setPresetPattern] = useState(null);
+  const [presetEdits, setPresetEdits] = useState([]); // per section: { questions, timeMin, marks, neg } as strings
+  const [presetLanguage, setPresetLanguage] = useState('English');
+  const [presetCreditsAvailable, setPresetCreditsAvailable] = useState(null);
+  const [stdTitle, setStdTitle] = useState('');
+  const [stdDifficulty, setStdDifficulty] = useState('Medium');
+  const qsDebounceRef = useRef(null);
+  const qsSearchReqRef = useRef(0);   // only the latest search response is used
+  const qsPatternReqRef = useRef(0);  // only the latest pattern load is used
+  const qsListLoadedRef = useRef(false);
+
   // --- 🆕 AI LABS CREDITS (billed per question: Objective = 1, Subjective = 2) ---
   // The balance comes from the shared user data
   // context, which calls /api/credits once per authenticated user instead of
@@ -332,9 +356,19 @@ const AiTests = ({ onStartTest }) => {
     setView('confirm-topic');
   };
 
-  const handleGenerateFullTest = async () => {
+  const handleGenerateFullTest = async (blueprint) => {
+    // Customized Test calls this with NO argument and uses its form state, exactly as before.
+    // Standard Mock Test passes its own blueprint, so it never touches the Customized Test form.
+    const bp = blueprint && blueprint.isStandardMock ? blueprint : null;
+    const title = bp ? bp.title : testTitle;
+    const difficulty = bp ? bp.difficulty : fullDifficulty;
+    const hasSections = bp ? true : fullHasSections;
+    const sections = bp ? bp.sections : aiSections;
+    const sectionalTiming = bp ? bp.hasSectionalTiming : hasSectionalTiming;
+    const titleLabel = bp ? 'AI Standard Mock' : 'AI Full Mock';
+
     if (processingRef.current) return;
-    if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
+    if (!title.trim()) { alert("Please enter a test title to continue."); return; }
     if (cooldown > 0) { alert(`Server cooldown active. Please wait ${cooldown} seconds.`); return; }
     
     processingRef.current = true; 
@@ -351,15 +385,15 @@ const AiTests = ({ onStartTest }) => {
       const generatedTestId = "AI-FULL-" + Date.now();
       let finalStructure = {
         id: generatedTestId,
-        title: `AI Full Mock: ${testTitle} [${fullDifficulty}]`,
+        title: `${titleLabel}: ${title} [${difficulty}]`,
       };
 
       // 💳 Price the whole paper up front — Subjective questions cost double,
       // and in a sectional paper each section carries its own type.
       let plannedObjective = 0;
       let plannedSubjective = 0;
-      if (fullHasSections) {
-        aiSections.forEach(sec => {
+      if (hasSections) {
+        sections.forEach(sec => {
           const n = parseInt(sec.qCount) || 0;
           if (sec.type === 'Subjective') plannedSubjective += n;
           else plannedObjective += n;
@@ -374,24 +408,29 @@ const AiTests = ({ onStartTest }) => {
         setLoading(false); processingRef.current = false; return;
       }
 
-      if (fullHasSections) {
-        if (aiSections.length === 0) { alert("Please add at least one section to build the test blueprint."); setLoading(false); processingRef.current = false; return; }
+      if (hasSections) {
+        if (sections.length === 0) { alert("Please add at least one section to build the test blueprint."); setLoading(false); processingRef.current = false; return; }
         
-        const totalQuestions = aiSections.reduce((acc, s) => acc + parseInt(s.qCount), 0);
-        const totalDuration = aiSections.reduce((acc, s) => acc + parseInt(s.time), 0);
+        const totalQuestions = sections.reduce((acc, s) => acc + parseInt(s.qCount), 0);
+        const totalDuration = sections.reduce((acc, s) => acc + parseInt(s.time), 0);
         const compiledSections = [];
 
-        for (const sec of aiSections) {
+        for (const sec of sections) {
+          // Standard Mock (preset) sections carry canonical tags: the exam is the
+          // pattern's examKey and the subject is the section's poolSubject, with
+          // no topic (whole subject), so all students share one pool per exam.
+          // Customized Test sections keep the original arguments unchanged.
+          const isPresetSection = Boolean(sec.poolSubject);
           const sectionalQuestions = await fetchInBatches(
-            testTitle, 
-            sec.name, 
+            isPresetSection ? sec.examKey : title, 
+            isPresetSection ? '' : sec.name, 
             parseInt(sec.qCount), 
             sec.type, 
             sec.difficulty, 
             sec.language, 
             sec.marks, 
             sec.neg,
-            sec.name // 🐛 FIX: backend's /api/pool/build-test requires `subject`
+            isPresetSection ? sec.poolSubject : sec.name // 🐛 FIX: backend's /api/pool/build-test requires `subject`
                      // and rejects the request with "Subject/Section missing"
                      // when it's blank. This call never passed the 10th
                      // (subject) argument, so it always fell through to the
@@ -409,9 +448,9 @@ const AiTests = ({ onStartTest }) => {
 
         finalStructure.time = totalDuration;
         finalStructure.questions = totalQuestions;
-        finalStructure.hasSectionalTiming = hasSectionalTiming;
+        finalStructure.hasSectionalTiming = sectionalTiming;
         finalStructure.sections = compiledSections;
-        finalStructure.mode = `Mixed / Sectional (${fullDifficulty})`;
+        finalStructure.mode = `Mixed / Sectional (${difficulty})`;
 
       } else {
         if (!fullQCount || !fullDuration) { alert("Please enter the question count and duration."); setLoading(false); processingRef.current = false; return; }
@@ -430,15 +469,15 @@ const AiTests = ({ onStartTest }) => {
         if (targetQCount > 100) { alert("Maximum limit is 100 questions for a single paper flat configuration."); setLoading(false); processingRef.current = false; return; }
         
         const flatPaperQuestionsList = await fetchInBatches(
-          testTitle,
-          testTitle,
+          title,
+          title,
           targetQCount,
           fullType,
-          fullDifficulty,
+          difficulty,
           fullLanguage,
           fullMarks,
           fullNeg,
-          testTitle // 🐛 FIX: same missing-subject bug as the sectional path above —
+          title // 🐛 FIX: same missing-subject bug as the sectional path above —
                     // this call never passed the 10th (subject) argument either,
                     // so build-test always rejected it with "Subject/Section
                     // missing". A flat paper has no section name, so the exam
@@ -449,7 +488,7 @@ const AiTests = ({ onStartTest }) => {
         finalStructure.questions = flatPaperQuestionsList.length;
         finalStructure.hasSectionalTiming = false;
         finalStructure.questions_list = flatPaperQuestionsList;
-        finalStructure.mode = `${fullType} (${fullDifficulty}) - ${fullLanguage}`;
+        finalStructure.mode = `${fullType} (${difficulty}) - ${fullLanguage}`;
       }
 
       setAiTestDetails(finalStructure);
@@ -624,6 +663,200 @@ const AiTests = ({ onStartTest }) => {
     setSecQCount('');
   };
 
+  // ======================================================================
+  // STANDARD MOCK TEST: official exam-pattern presets
+  // ======================================================================
+  const QS_API = `${import.meta.env.VITE_API_BASE_URL}/api/exam-patterns`;
+
+  // Editable copy of a pattern's sections (strings, so inputs can be cleared while typing).
+  // A section without its own time gets a share of the paper's total duration.
+  const makePresetEdits = (pattern) => {
+    const sections = pattern.sections || [];
+    const totalQ = sections.reduce((acc, s) => acc + (Number(s.questions) || 0), 0) || 1;
+    return sections.map(s => {
+      const ownTime = Number(s.timeMin);
+      const time = Number.isFinite(ownTime) && ownTime > 0
+        ? ownTime
+        : Math.max(1, Math.round((Number(pattern.totalDurationMin) || 0) * (Number(s.questions) || 0) / totalQ));
+      return {
+        questions: String(s.questions ?? ''),
+        timeMin: String(time),
+        marks: String(s.marksPerQuestion ?? 0),
+        neg: String(s.negativePerQuestion ?? 0)
+      };
+    });
+  };
+
+  const isIntInRange = (v, min, max) => /^\d+$/.test(String(v).trim()) && Number(v) >= min && Number(v) <= max;
+  const isNonNegNumber = (v) => String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+  const presetFieldValid = {
+    questions: (v) => isIntInRange(v, 1, 200),
+    timeMin: (v) => isIntInRange(v, 1, 300),
+    marks: isNonNegNumber,
+    neg: isNonNegNumber
+  };
+
+  const loadExamList = async () => {
+    if (qsListLoadedRef.current) return;
+    qsListLoadedRef.current = true;
+    setQsListLoading(true);
+    setQsListError('');
+    try {
+      const res = await authFetch(QS_API);
+      const data = await res.json();
+      if (data.success && Array.isArray(data.patterns)) {
+        setQsList(data.patterns);
+      } else {
+        qsListLoadedRef.current = false; // try again next time the Standard Mock is opened
+        setQsListError(data.error || 'Could not load the exam list.');
+      }
+    } catch {
+      qsListLoadedRef.current = false;
+      setQsListError('Could not load the exam list.');
+    } finally {
+      setQsListLoading(false);
+    }
+  };
+
+  const loadPresetPattern = async (id) => {
+    if (!id) return;
+    const reqId = ++qsPatternReqRef.current;
+    setQsPatternLoading(true);
+    setQsError('');
+    try {
+      const res = await authFetch(`${QS_API}/${encodeURIComponent(id)}`);
+      const data = await res.json();
+      if (reqId !== qsPatternReqRef.current) return;
+      if (!data.success || !data.pattern || !Array.isArray(data.pattern.sections)) {
+        setQsError(data.error || 'Could not load this exam pattern.');
+        return;
+      }
+      setPresetPattern(data.pattern);
+      setPresetEdits(makePresetEdits(data.pattern));
+      const available = data.credits && typeof data.credits.available === 'number' ? data.credits.available : null;
+      setPresetCreditsAvailable(available);
+      if (available !== null) updateCredits({ aiLabsCredits: available });
+    } catch {
+      if (reqId !== qsPatternReqRef.current) return;
+      setQsError('Could not load this exam pattern.');
+    } finally {
+      if (reqId === qsPatternReqRef.current) setQsPatternLoading(false);
+    }
+  };
+
+  const runExamSearch = async (q) => {
+    const reqId = ++qsSearchReqRef.current;
+    setQsSearching(true);
+    setQsError('');
+    try {
+      const res = await authFetch(`${QS_API}/search?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (reqId !== qsSearchReqRef.current) return;
+      if (!data.success) {
+        setQsMatch('');
+        setQsResults([]);
+        setQsError(data.error || 'Search failed. Please try again.');
+        return;
+      }
+      const results = Array.isArray(data.results) ? data.results : [];
+      setQsMatch(data.match || (results.length ? 'multiple' : 'none'));
+      setQsResults(results);
+      if (data.match === 'single' && results[0]) loadPresetPattern(results[0].id);
+    } catch {
+      if (reqId !== qsSearchReqRef.current) return;
+      setQsMatch('');
+      setQsResults([]);
+      setQsError('Search failed. Please try again.');
+    } finally {
+      if (reqId === qsSearchReqRef.current) setQsSearching(false);
+    }
+  };
+
+  // ~400 ms debounce; anything typed later invalidates an in-flight search.
+  const handleQsQueryChange = (value) => {
+    setQsQuery(value);
+    clearTimeout(qsDebounceRef.current);
+    qsSearchReqRef.current += 1;
+    const q = value.trim();
+    if (q.length < 2) {
+      setQsSearching(false);
+      setQsMatch('');
+      setQsResults([]);
+      setQsError('');
+      return;
+    }
+    qsDebounceRef.current = setTimeout(() => runExamSearch(q.slice(0, 80)), 400);
+  };
+
+  useEffect(() => () => clearTimeout(qsDebounceRef.current), []);
+
+  // Clears every piece of Standard Mock state (search, pattern, edits, title, difficulty).
+  const resetQuickSetup = () => {
+    clearTimeout(qsDebounceRef.current);
+    qsSearchReqRef.current += 1;
+    qsPatternReqRef.current += 1;
+    setQsQuery('');
+    setQsMatch('');
+    setQsResults([]);
+    setQsSearching(false);
+    setQsError('');
+    setQsPatternLoading(false);
+    setPresetPattern(null);
+    setPresetEdits([]);
+    setPresetLanguage('English');
+    setPresetCreditsAvailable(null);
+    setStdTitle('');
+    setStdDifficulty('Medium');
+  };
+
+  // Same as the Customized Test card's onClick on the selection screen.
+  const openCustomizedTest = () => { setView('config-full'); setAiSections([]); setFullHasSections(false); setEditingSecIdx(null); };
+
+  const updatePresetEdit = (idx, field, value) => {
+    setPresetEdits(prev => prev.map((e, i) => (i === idx ? { ...e, [field]: value } : e)));
+  };
+
+  // Live totals from the edited values (invalid entries count as 0).
+  const presetTotals = presetEdits.reduce((acc, e) => {
+    const q = presetFieldValid.questions(e.questions) ? Number(e.questions) : 0;
+    const t = presetFieldValid.timeMin(e.timeMin) ? Number(e.timeMin) : 0;
+    const m = presetFieldValid.marks(e.marks) ? Number(e.marks) : 0;
+    return { questions: acc.questions + q, marks: acc.marks + q * m, duration: acc.duration + t };
+  }, { questions: 0, marks: 0, duration: 0 });
+  const presetEditsValid = presetEdits.length > 0 && presetEdits.every(e =>
+    Object.keys(presetFieldValid).every(f => presetFieldValid[f](e[f]))
+  );
+  const presetCreditsHave = aiLabsCredits ?? presetCreditsAvailable;
+  const presetNotEnoughCredits = typeof presetCreditsHave === 'number' && presetCreditsHave < presetTotals.questions;
+  const presetCanContinue = Boolean(presetPattern) && presetEditsValid && !presetNotEnoughCredits;
+
+  const openStandardConfirm = () => {
+    if (!presetCanContinue) return;
+    setView('confirm-standard');
+  };
+
+  // The Standard Mock's own blueprint for handleGenerateFullTest: ordinary
+  // section entries plus the canonical tags (examKey / poolSubject).
+  const buildStandardBlueprint = () => ({
+    isStandardMock: true,
+    title: stdTitle.trim() || presetPattern.displayName,
+    difficulty: stdDifficulty,
+    hasSectionalTiming: Boolean(presetPattern.hasSectionalTiming),
+    sections: presetPattern.sections.map((section, i) => ({
+      name: section.name,
+      time: String(Number(presetEdits[i].timeMin)),
+      qCount: String(Number(presetEdits[i].questions)),
+      marks: String(Number(presetEdits[i].marks)),
+      neg: String(Number(presetEdits[i].neg)),
+      type: 'Objective',
+      difficulty: stdDifficulty,
+      language: presetLanguage,
+      poolSubject: section.poolSubject,
+      examKey: presetPattern.examKey,
+      presetPatternId: presetPattern.id
+    }))
+  });
+
   const singleFrameLock = ['selection', 'config-topic', 'confirm-topic'].includes(view) || (view === 'config-full' && !fullHasSections);
 
   // --- 🔙 BACK PRESS: ONE STEP AT A TIME, NESTED (never re-register on back) ---
@@ -636,6 +869,7 @@ const AiTests = ({ onStartTest }) => {
   useBackClose(view !== 'selection', () => setView('selection'));
   useBackClose(view === 'confirm-full',  () => setView('config-full'));
   useBackClose(view === 'confirm-topic', () => setView('config-topic'));
+  useBackClose(view === 'confirm-standard', () => setView('config-standard'));
 
   return (
     <div style={containerStyle} className="ai-container">
@@ -644,10 +878,18 @@ const AiTests = ({ onStartTest }) => {
           0% { transform: rotate(0deg); }
           100% { transform: rotate(360deg); }
         }
+        /* Tablet / small laptop: three selection cards side by side stay readable */
+        @media (min-width: 769px) and (max-width: 1100px) {
+          .ai-selection-grid { gap: 14px !important; }
+          .ai-mock-card { padding: 18px !important; }
+          .ai-card-title { font-size: 1.2rem !important; }
+          .ai-bullet-item { font-size: 0.85rem !important; }
+          .ai-card-btn { padding: 11px 12px !important; font-size: 0.86rem !important; }
+        }
         @media (max-width: 768px) {
           .content-view { padding-left: 0 !important; padding-right: 0 !important; }
           .ai-container { padding: 16px 0px !important; }
-          .ai-selection-grid { grid-template-columns: 1fr !important; gap: 10px !important; }
+          .ai-selection-grid { grid-template-columns: 1fr !important; gap: 8px !important; margin-top: 12px !important; }
           .ai-flex-row { gap: 8px !important; flex-wrap: wrap !important; }
           .ai-flex-row > div { flex: 1 1 calc(50% - 4px) !important; min-width: calc(50% - 4px) !important; box-sizing: border-box !important; }
           .ai-form-wrapper { padding: 0 !important; min-height: auto !important; align-items: stretch !important; }
@@ -655,20 +897,20 @@ const AiTests = ({ onStartTest }) => {
           .ai-form-wrapper { background: transparent !important; }
           .ai-container { background: transparent !important; }
 
-          /* 📱 Selection screen: shrink everything so both cards fit in one frame without scrolling */
-          .ai-select-header { margin-bottom: 10px !important; }
-          .ai-select-title { font-size: 1.3rem !important; letter-spacing: -0.3px !important; }
-          .ai-select-subtitle { font-size: 0.72rem !important; margin-top: 2px !important; }
-          .ai-mock-card { padding: 12px !important; border-radius: 16px !important; }
-          .ai-card-header-row { margin-bottom: 6px !important; }
-          .ai-icon-frame { width: 26px !important; height: 26px !important; border-radius: 8px !important; }
-          .ai-icon-frame svg { width: 14px !important; height: 14px !important; }
+          /* 📱 Selection screen: shrink everything so all three cards fit in one frame without scrolling */
+          .ai-select-header { margin-bottom: 6px !important; }
+          .ai-select-title { font-size: 1.2rem !important; letter-spacing: -0.3px !important; }
+          .ai-select-subtitle { font-size: 0.7rem !important; margin-top: 2px !important; }
+          .ai-mock-card { padding: 10px 12px !important; border-radius: 14px !important; }
+          .ai-card-header-row { margin-bottom: 4px !important; }
+          .ai-icon-frame { width: 24px !important; height: 24px !important; border-radius: 7px !important; }
+          .ai-icon-frame svg { width: 13px !important; height: 13px !important; }
           .ai-badge { font-size: 0.6rem !important; padding: 2px 6px !important; border-radius: 6px !important; }
-          .ai-card-title { font-size: 0.98rem !important; margin: 0 0 4px 0 !important; }
-          .ai-bullet-list { gap: 3px !important; margin: 0 0 8px 0 !important; }
-          .ai-bullet-item { font-size: 0.68rem !important; gap: 5px !important; line-height: 1.25 !important; }
-          .ai-bullet-item svg { width: 11px !important; height: 11px !important; }
-          .ai-card-btn { padding: 7px !important; font-size: 0.75rem !important; border-radius: 8px !important; }
+          .ai-card-title { font-size: 0.92rem !important; margin: 0 0 3px 0 !important; }
+          .ai-bullet-list { gap: 2px !important; margin: 0 0 6px 0 !important; }
+          .ai-bullet-item { font-size: 0.66rem !important; gap: 5px !important; line-height: 1.2 !important; }
+          .ai-bullet-item svg { width: 10px !important; height: 10px !important; }
+          .ai-card-btn { padding: 6px !important; font-size: 0.72rem !important; border-radius: 8px !important; }
 
           /* 📱 Config forms (Topic Drill / Full Mock): compact so everything fits one frame.
              NOTE: input/select font-size stays at 1rem (16px) on purpose — anything smaller
@@ -683,6 +925,11 @@ const AiTests = ({ onStartTest }) => {
           .ai-confirm-row { padding: 6px 0 !important; }
           .ai-confirm-label { font-size: 0.65rem !important; }
           .ai-confirm-value { font-size: 0.78rem !important; }
+
+          /* Standard Mock summary: two inputs per row, nothing wider than the screen */
+          .ai-qs-box, .ai-qs-summary { padding: 10px !important; border-radius: 12px !important; max-width: 100% !important; box-sizing: border-box !important; overflow-wrap: anywhere; }
+          .ai-qs-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 6px !important; }
+          .ai-qs-edit-grid input { width: 100% !important; min-width: 0 !important; }
           ${singleFrameLock ? `
           .content-view { padding: 8px !important; overflow: hidden !important; height: calc(100dvh - 65px) !important; }
           .ai-container { height: 100% !important; overflow-y: auto !important; }
@@ -760,6 +1007,40 @@ const AiTests = ({ onStartTest }) => {
               </ul>
               <button className="ai-card-btn" style={emeraldActionBtn}>Start Topic Test</button>
             </div>
+            <div className="ai-mock-card" style={standardMockCardStyle} onClick={() => { setView('config-standard'); resetQuickSetup(); loadExamList(); }}>
+              <div className="ai-card-header-row" style={cardHeaderRow}>
+                <div className="ai-icon-frame" style={standardIconFrame}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={ACCENT} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                    <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+                    <polyline points="9 14 11 16 15 12"></polyline>
+                  </svg>
+                </div>
+                <span className="ai-badge" style={standardBadge}>Official Pattern</span>
+              </div>
+              <h3 className="ai-card-title" style={leftCardTitle}>Standard Mock Test</h3>
+              <ul className="ai-bullet-list" style={cleanBulletList}>
+                <li className="ai-bullet-item" style={bulletItemRow}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={ACCENT} strokeWidth="3" style={{ marginTop: '2px', flexShrink: 0 }}>
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <span>Just pick your exam</span>
+                </li>
+                <li className="ai-bullet-item" style={bulletItemRow}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={ACCENT} strokeWidth="3" style={{ marginTop: '2px', flexShrink: 0 }}>
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <span>Official sections, timing and marking</span>
+                </li>
+                <li className="ai-bullet-item" style={bulletItemRow}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={ACCENT} strokeWidth="3" style={{ marginTop: '2px', flexShrink: 0 }}>
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <span>Real exam interface and timer</span>
+                </li>
+              </ul>
+              <button className="ai-card-btn" style={standardActionBtn}>Start Standard Mock</button>
+            </div>
             <div className="ai-mock-card" style={fullMockCardStyle} onClick={() => { setView('config-full'); setAiSections([]); setFullHasSections(false); setEditingSecIdx(null); }}>
               <div className="ai-card-header-row" style={cardHeaderRow}>
                 <div className="ai-icon-frame" style={indigoIconFrame}>
@@ -773,7 +1054,7 @@ const AiTests = ({ onStartTest }) => {
                 </div>
                 <span className="ai-badge" style={indigoBadge}>Syllabus-wide</span>
               </div>
-              <h3 className="ai-card-title" style={leftCardTitle}>Full Mock Test</h3>
+              <h3 className="ai-card-title" style={leftCardTitle}>Customized Test</h3>
               <ul className="ai-bullet-list" style={cleanBulletList}>
                 <li className="ai-bullet-item" style={bulletItemRow}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" strokeWidth="3" style={{ marginTop: '2px', flexShrink: 0 }}>
@@ -794,7 +1075,7 @@ const AiTests = ({ onStartTest }) => {
                   <span>Section-wise practice available</span>
                 </li>
               </ul>
-              <button className="ai-card-btn" style={indigoActionBtn}>Start Full Test</button>
+              <button className="ai-card-btn" style={indigoActionBtn}>Start Customized Test</button>
             </div>
           </div>
         </>
@@ -1118,7 +1399,7 @@ const AiTests = ({ onStartTest }) => {
             <div style={{ display: 'flex', gap: '12px', borderTop: '1px solid #e2e8f0', paddingTop: '20px', marginTop: '20px' }}>
               <button onClick={() => setView('config-full')} style={cancelBtn}>Edit</button>
               <button
-                onClick={handleGenerateFullTest}
+                onClick={() => handleGenerateFullTest()}
                 style={{ ...actionBtn, padding: '14px', borderRadius: '12px', background: ACCENT, cursor: 'pointer' }}
               >
                 Proceed & Generate
@@ -1158,6 +1439,222 @@ const AiTests = ({ onStartTest }) => {
         </div>
       )}
 
+      {view === 'config-standard' && (
+        <div style={formWrapper} className="ai-form-wrapper">
+          <div style={formCard} className="ai-form-card">
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
+              <div style={quotaBadgeStyle}>
+                {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
+              </div>
+            </div>
+            <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Standard Mock Test</h2>
+            <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Pick your exam. The official pattern fills itself in.</p>
+
+            {/* Exam picker: type (debounced search) or choose from the list */}
+            <div style={nestedBox} className="ai-qs-box">
+              <label style={miniLabel}>Search exam</label>
+              <input
+                style={inputStyle}
+                placeholder="Type your exam, e.g. SSC CGL Tier 1"
+                value={qsQuery}
+                maxLength={80}
+                onChange={e => handleQsQueryChange(e.target.value)}
+              />
+              <label style={miniLabel}>Or pick from the list</label>
+              <select
+                style={{ ...inputStyle, padding: '11px' }}
+                value={presetPattern ? presetPattern.id : ''}
+                onChange={e => loadPresetPattern(e.target.value)}
+                disabled={qsListLoading && qsList.length === 0}
+              >
+                <option value="">{qsListLoading ? 'Loading exams...' : 'Select an exam'}</option>
+                {qsList.map(p => (
+                  <option key={p.id} value={p.id}>{p.displayName}</option>
+                ))}
+              </select>
+
+              {qsSearching && <div style={qsMutedText}>Searching...</div>}
+              {qsPatternLoading && <div style={qsMutedText}>Loading exam pattern...</div>}
+              {qsListError && <div style={qsErrorText}>{qsListError}</div>}
+              {qsError && <div style={qsErrorText}>{qsError}</div>}
+
+              {!qsSearching && qsMatch === 'multiple' && qsResults.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                  {qsResults.map(r => {
+                    const active = presetPattern && presetPattern.id === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => loadPresetPattern(r.id)}
+                        style={{ ...qsChipStyle, background: active ? ACCENT : '#fff', color: active ? '#fff' : ACCENT }}
+                      >
+                        {r.displayName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {!qsSearching && qsMatch === 'none' && (
+                <div style={{ ...qsMutedText, color: '#475569', marginTop: '4px' }}>
+                  This exam isn't available yet. You can build it yourself in Customized Test.{' '}
+                  <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
+                </div>
+              )}
+            </div>
+
+            {presetPattern && (
+              <>
+                <div style={nestedBox} className="ai-qs-summary">
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                    <h4 style={{ margin: 0, color: '#1e293b', fontWeight: '800', overflowWrap: 'anywhere' }}>{presetPattern.displayName}</h4>
+                    <span style={presetPattern.origin === 'ai_generated' ? qsBadgeWarn : qsBadge}>
+                      {presetPattern.origin === 'ai_generated'
+                        ? 'AI-generated — check the official notification'
+                        : presetPattern.status === 'verified' ? 'Official pattern' : 'Official pattern · verification pending'}
+                    </span>
+                  </div>
+                  {presetPattern.sourceNote && <p style={{ ...qsMutedText, overflowWrap: 'anywhere' }}>{presetPattern.sourceNote}</p>}
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', margin: '10px 0' }}>
+                    {presetPattern.sections.map((sec, i) => {
+                      const e = presetEdits[i] || {};
+                      const bad = (f) => (presetFieldValid[f](e[f] ?? '') ? {} : qsInvalidInput);
+                      return (
+                        <div key={sec.key || i} style={qsSectionCard}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
+                            <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#0f172a', overflowWrap: 'anywhere' }}>{sec.name}</span>
+                            {sec.qualifying && <span style={qsQualifyingTag}>Qualifying</span>}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '600', marginBottom: '8px' }}>
+                            {sec.group ? `${sec.group} · ` : ''}{e.questions} Qs · {e.timeMin} min · +{e.marks} / -{e.neg}
+                          </div>
+                          <div className="ai-qs-edit-grid" style={qsEditGrid}>
+                            <div><label style={miniLabel}>Questions</label><input style={{ ...inputStyle, ...bad('questions') }} type="number" min="1" max="200" step="1" value={e.questions ?? ''} onChange={ev => updatePresetEdit(i, 'questions', ev.target.value)} /></div>
+                            <div><label style={miniLabel}>Time (Mins)</label><input style={{ ...inputStyle, ...bad('timeMin') }} type="number" min="1" max="300" step="1" value={e.timeMin ?? ''} onChange={ev => updatePresetEdit(i, 'timeMin', ev.target.value)} /></div>
+                            <div><label style={miniLabel}>Correct (+)</label><input style={{ ...inputStyle, ...bad('marks') }} type="number" min="0" step="0.5" value={e.marks ?? ''} onChange={ev => updatePresetEdit(i, 'marks', ev.target.value)} /></div>
+                            <div><label style={miniLabel}>Negative (-)</label><input style={{ ...inputStyle, ...bad('neg') }} type="number" min="0" step="0.25" value={e.neg ?? ''} onChange={ev => updatePresetEdit(i, 'neg', ev.target.value)} /></div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {!presetEditsValid && (
+                    <div style={qsErrorText}>Fix the highlighted values: questions 1–200, time 1–300 minutes, marks 0 or more.</div>
+                  )}
+
+                  <div style={qsTotalsRow}>
+                    <span>Questions: <b>{presetTotals.questions}</b></span>
+                    <span>Marks: <b>{Math.round(presetTotals.marks * 100) / 100}</b></span>
+                    <span>Duration: <b>{presetTotals.duration} min</b></span>
+                    <span>Sectional timing: <b>{presetPattern.hasSectionalTiming ? 'Yes' : 'No'}</b></span>
+                  </div>
+
+                  <div style={{ marginTop: '12px' }}>
+                    <label style={miniLabel}>Paper Language</label>
+                    <select style={{ ...inputStyle, padding: '11px' }} value={presetLanguage} onChange={ev => setPresetLanguage(ev.target.value)}>
+                      <option value="English">English</option>
+                      <option value="Hindi">Hindi</option>
+                    </select>
+                  </div>
+
+                  <div style={{ fontSize: '0.85rem', fontWeight: '700', color: presetNotEnoughCredits ? '#b91c1c' : '#1e293b', lineHeight: '1.5' }}>
+                    This mock needs {presetTotals.questions} question credit{presetTotals.questions === 1 ? '' : 's'}.
+                    {typeof presetCreditsHave === 'number' ? ` You have ${presetCreditsHave}.` : ''}
+                    {presetNotEnoughCredits && (
+                      <div style={{ color: '#b45309', fontWeight: '600', fontSize: '0.8rem', marginTop: '2px' }}>
+                        Not enough credits for this mock. Recharge is coming soon.
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginTop: '12px' }}>
+                    <button type="button" onClick={() => setPresetEdits(makePresetEdits(presetPattern))} style={qsLinkBtn}>Reset to official pattern</button>
+                    <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
+                  </div>
+                </div>
+
+                <div style={{ marginBottom: '2px' }}>
+                  <label style={labelStyle}>Test Title (optional)</label>
+                  <input style={inputStyle} placeholder={presetPattern.displayName} value={stdTitle} onChange={e => setStdTitle(e.target.value)} />
+                </div>
+                <div>
+                  <label style={labelStyle}>Difficulty Level</label>
+                  <select style={{ ...inputStyle, padding: '11px' }} value={stdDifficulty} onChange={e => setStdDifficulty(e.target.value)}>
+                    <option value="Easy">Easy</option>
+                    <option value="Medium">Medium</option>
+                    <option value="Tough">Tough</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            <div style={{ display: 'flex', gap: '12px', borderTop: '1px solid #e2e8f0', paddingTop: '20px', marginTop: '10px' }}>
+              <button onClick={() => setView('selection')} style={cancelBtn}>Back</button>
+              <button
+                onClick={openStandardConfirm}
+                disabled={!presetCanContinue}
+                style={{
+                  ...actionBtn,
+                  padding: '14px',
+                  borderRadius: '12px',
+                  background: ACCENT,
+                  cursor: 'pointer',
+                  ...(!presetCanContinue ? { background: '#cbd5e1', color: '#64748b', cursor: 'not-allowed' } : {})
+                }}
+              >
+                Review & Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {view === 'confirm-standard' && presetPattern && (
+        <div style={formWrapper} className="ai-form-wrapper">
+          <div style={formCard} className="ai-form-card">
+            <h2 style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Confirm Your Test</h2>
+            <p style={{ color: '#64748b', marginBottom: '20px', fontSize: '0.9rem', fontWeight: '500' }}>Double-check everything below before we generate the questions.</p>
+
+            <ConfirmRow label="Exam Pattern" value={presetPattern.displayName} />
+            <ConfirmRow label="Test Title" value={stdTitle.trim() || presetPattern.displayName} />
+            <ConfirmRow label="Difficulty" value={stdDifficulty} />
+            <ConfirmRow label="Language" value={presetLanguage} />
+            <ConfirmRow label="Strict Sectional Timing" value={presetPattern.hasSectionalTiming ? 'Yes' : 'No'} />
+            <ConfirmRow label="Total Questions" value={presetTotals.questions} />
+            <ConfirmRow label="Total Marks" value={Math.round(presetTotals.marks * 100) / 100} />
+            <ConfirmRow label="Duration" value={`${presetTotals.duration} mins`} />
+            <ConfirmRow label="Credits Needed" value={presetTotals.questions} />
+
+            <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {presetPattern.sections.map((sec, idx) => {
+                const e = presetEdits[idx] || {};
+                return (
+                  <div key={sec.key || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px' }}>
+                    <div style={{ fontWeight: '900', color: '#0f172a', marginBottom: '6px', fontSize: '0.95rem', overflowWrap: 'anywhere' }}>{idx + 1}. {sec.name}</div>
+                    <ConfirmRow label="Duration" value={`${e.timeMin} mins`} />
+                    <ConfirmRow label="Questions" value={e.questions} />
+                    <ConfirmRow label="Marks (+/-)" value={`+${e.marks} / -${e.neg}`} />
+                    {sec.qualifying && <ConfirmRow label="Note" value="Qualifying section" />}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', gap: '12px', borderTop: '1px solid #e2e8f0', paddingTop: '20px', marginTop: '20px' }}>
+              <button onClick={() => setView('config-standard')} style={cancelBtn}>Edit</button>
+              <button
+                onClick={() => { if (presetCanContinue) handleGenerateFullTest(buildStandardBlueprint()); }}
+                disabled={!presetCanContinue}
+                style={{ ...actionBtn, padding: '14px', borderRadius: '12px', background: ACCENT, cursor: 'pointer', ...(!presetCanContinue ? { background: '#cbd5e1', color: '#64748b', cursor: 'not-allowed' } : {}) }}
+              >
+                Proceed & Generate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {view === 'ai-summary' && (
         <div style={formWrapper} className="ai-form-wrapper">
           <div style={{ ...formCard, maxWidth: '460px', textAlign: 'center' }}>
@@ -1183,7 +1680,7 @@ const AiTests = ({ onStartTest }) => {
 
 // --- STYLES SCHEMA ---
 const containerStyle = { padding: '40px 20px', maxWidth: '1050px', margin: '0 auto', fontFamily: 'Inter, system-ui, sans-serif' }; 
-const selectionGrid = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '30px', marginTop: '35px' }; 
+const selectionGrid = { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '20px', marginTop: '35px' }; 
 // 🆕 Same rectangular-with-rounded-corners quota badge BrainFeed uses, so the
 // two pages read as one product even though their units differ (questions here,
 // sessions there).
@@ -1205,5 +1702,24 @@ const miniSectionActionControlBtn = {
 // Look of the Negative Mark field while it is disabled (Subjective question type).
 const dimmedLabel = { opacity: 0.45 };
 const dimmedInput = { background: '#ECEBF3', color: '#94a3b8', WebkitTextFillColor: '#94a3b8', cursor: 'not-allowed', opacity: 0.6 };
+
+// Standard Mock Test card on the selection screen (app accent theme).
+const standardMockCardStyle = { background: '#ffffff', padding: '26px', borderRadius: '24px', border: '1px solid #e2e8f0', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', boxShadow: '0 6px 24px rgba(112, 101, 186, 0.16)' };
+const standardIconFrame = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#EDEBF7', border: '1px solid #D9D5F0' };
+const standardBadge = { background: '#EDEBF7', color: ACCENT, padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' };
+const standardActionBtn = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: ACCENT, boxShadow: '0 4px 12px rgba(112, 101, 186, 0.18)' };
+
+// Standard Mock Test form (exam picker and pattern summary).
+const qsMutedText = { fontSize: '0.78rem', color: '#64748b', fontWeight: '500', margin: '0 0 10px 0', lineHeight: '1.4' };
+const qsErrorText = { fontSize: '0.78rem', color: '#b91c1c', fontWeight: '600', margin: '0 0 8px 0', lineHeight: '1.4' };
+const qsChipStyle = { padding: '7px 12px', borderRadius: '999px', border: `1px solid ${ACCENT}`, fontSize: '0.8rem', fontWeight: '700', cursor: 'pointer', maxWidth: '100%', overflowWrap: 'anywhere', textAlign: 'left' };
+const qsBadge = { background: '#e0e7ff', color: '#4f46e5', padding: '3px 8px', borderRadius: '8px', fontSize: '0.7rem', fontWeight: '700' };
+const qsBadgeWarn = { ...qsBadge, background: '#fef3c7', color: '#92400e' };
+const qsQualifyingTag = { background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: '6px', fontSize: '0.65rem', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.3px' };
+const qsSectionCard = { background: '#fff', padding: '10px 12px', borderRadius: '10px', border: '1px solid #E4E1F5', minWidth: 0 };
+const qsEditGrid = { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' };
+const qsInvalidInput = { border: '1px solid #ef4444', background: '#fef2f2' };
+const qsTotalsRow = { display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: '0.82rem', color: '#334155', fontWeight: '600', padding: '10px 0', borderTop: '1px solid #E4E1F5', borderBottom: '1px solid #E4E1F5' };
+const qsLinkBtn = { background: 'none', border: 'none', padding: 0, color: ACCENT, fontWeight: '700', fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' };
 
 export default AiTests;
