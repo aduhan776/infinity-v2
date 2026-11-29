@@ -102,12 +102,26 @@ const AiTests = ({ onStartTest }) => {
   const [presetEdits, setPresetEdits] = useState([]); // per section: { questions, timeMin, marks, neg } as strings
   const [presetLanguage, setPresetLanguage] = useState('English');
   const [presetCreditsAvailable, setPresetCreditsAvailable] = useState(null);
+  const [presetTotalDuration, setPresetTotalDuration] = useState(''); // whole-paper time, used when the pattern has no sectional timing
   const [stdTitle, setStdTitle] = useState('');
   const [stdDifficulty, setStdDifficulty] = useState('Medium');
   const qsDebounceRef = useRef(null);
   const qsSearchReqRef = useRef(0);   // only the latest search response is used
   const qsPatternReqRef = useRef(0);  // only the latest pattern load is used
   const qsListLoadedRef = useRef(false);
+  // AI lookup for exams the table doesn't have (POST /api/exam-patterns/ai-lookup).
+  const [qsResultsSource, setQsResultsSource] = useState('table'); // who produced qsResults: 'table' | 'ai'
+  const [qsAiLoading, setQsAiLoading] = useState(false);
+  const [qsAiQuery, setQsAiQuery] = useState('');     // the query the AI lookup ran for (shown in messages)
+  const [qsAiOptions, setQsAiOptions] = useState([]); // round-1 "Which one do you mean?" options
+  const [qsAiStatus, setQsAiStatus] = useState('');   // '' | 'not_found' | 'limit' | 'error'
+  const qsAiTimerRef = useRef(null);  // pending automatic lookup (1000 ms after a table 'none')
+  const qsAiReqRef = useRef(0);       // only the latest AI lookup response is used
+  const qsAiLastRef = useRef(null);   // last lookup sent: { key, q, round, skipTable, data }
+  const qsViewRef = useRef(view);     // current view, for the delayed automatic lookup
+  const qsFormTopRef = useRef(null);      // top of the Standard Mock form (scroll target after Clear)
+  const qsSearchInputRef = useRef(null);  // "Search exam" input (focused after Clear)
+  useEffect(() => { qsViewRef.current = view; }, [view]);
 
   // --- 🆕 AI LABS CREDITS (billed per question: Objective = 1, Subjective = 2) ---
   // The balance comes from the shared user data
@@ -687,6 +701,31 @@ const AiTests = ({ onStartTest }) => {
     });
   };
 
+  // The official whole-paper time (falls back to the sum of section times if the pattern has none).
+  const officialTotalDuration = (pattern) => {
+    const total = Number(pattern.totalDurationMin);
+    if (Number.isFinite(total) && total > 0) return String(total);
+    return String(makePresetEdits(pattern).reduce((acc, e) => acc + Number(e.timeMin), 0));
+  };
+
+  // Splits a whole-paper time across sections in proportion to their question
+  // counts: every section gets at least 1 minute and the parts add up to exactly
+  // `total` (largest-remainder rounding). TestPortal times a non-sectional paper
+  // as the sum of its section times, so the sum is what matters here.
+  const splitDurationByQuestions = (total, counts) => {
+    const n = counts.length;
+    if (n === 0) return [];
+    const spare = total - n; // validation guarantees total >= n
+    const weights = counts.map(c => Math.max(0, Number(c) || 0));
+    const weightSum = weights.reduce((a, b) => a + b, 0);
+    const exact = weights.map(w => (weightSum > 0 ? (spare * w) / weightSum : spare / n));
+    const parts = exact.map(x => Math.floor(x));
+    let left = spare - parts.reduce((a, b) => a + b, 0);
+    const byRemainder = exact.map((x, i) => ({ i, r: x - Math.floor(x) })).sort((a, b) => b.r - a.r || a.i - b.i);
+    for (let k = 0; left > 0; k = (k + 1) % n, left--) parts[byRemainder[k].i] += 1;
+    return parts.map(p => p + 1);
+  };
+
   const isIntInRange = (v, min, max) => /^\d+$/.test(String(v).trim()) && Number(v) >= min && Number(v) <= max;
   const isNonNegNumber = (v) => String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
   const presetFieldValid = {
@@ -733,6 +772,7 @@ const AiTests = ({ onStartTest }) => {
       }
       setPresetPattern(data.pattern);
       setPresetEdits(makePresetEdits(data.pattern));
+      setPresetTotalDuration(officialTotalDuration(data.pattern));
       const available = data.credits && typeof data.credits.available === 'number' ? data.credits.available : null;
       setPresetCreditsAvailable(available);
       if (available !== null) updateCredits({ aiLabsCredits: available });
@@ -744,8 +784,124 @@ const AiTests = ({ onStartTest }) => {
     }
   };
 
-  const runExamSearch = async (q) => {
+  // Drops any pending or in-flight AI lookup and clears what it showed.
+  const cancelAiLookup = () => {
+    clearTimeout(qsAiTimerRef.current);
+    qsAiReqRef.current += 1;
+    setQsAiLoading(false);
+    setQsAiOptions([]);
+    setQsAiStatus('');
+  };
+
+  // Shows an ai-lookup response. Round 2 is the last round, so options there count as not found.
+  const applyAiResult = (data, round, fromCache) => {
+    const results = Array.isArray(data.results) ? data.results : [];
+    const options = Array.isArray(data.options) ? data.options : [];
+    setQsMatch('');
+    setQsResults([]);
+    setQsAiOptions([]);
+    setQsAiStatus('');
+    if (data.match === 'single' && results[0]) {
+      loadPresetPattern(results[0].id);
+      if (!fromCache) {
+        // The AI may have just created this exam: refresh the dropdown so it shows up there.
+        qsListLoadedRef.current = false;
+        loadExamList();
+      }
+    } else if (data.match === 'multiple' && results.length > 0) {
+      setQsResultsSource('ai');
+      setQsResults(results);
+      setQsMatch('multiple');
+    } else if (data.match === 'options' && round < 2 && options.length > 0) {
+      setQsAiOptions(options);
+    } else if (data.match === 'limit') {
+      setQsAiStatus('limit');
+    } else {
+      setQsAiStatus('not_found');
+    }
+  };
+
+  // force: repeat the lookup even if it is the same as the last one (the "Try again" button).
+  const runAiLookup = async ({ q, round = 1, skipTable = false }, force = false) => {
+    clearTimeout(qsAiTimerRef.current);
+    const query = String(q || '').trim().slice(0, 80);
+    if (query.length < 3) return;
+    const key = `${query.toLowerCase()}|${round}|${skipTable ? 1 : 0}`;
+    const last = qsAiLastRef.current;
+    if (!force && last && last.key === key && last.data) {
+      // Same lookup as last time: show its answer again instead of sending it twice.
+      setQsAiQuery(query);
+      applyAiResult(last.data, round, true);
+      return;
+    }
+    const reqId = ++qsAiReqRef.current;
+    qsAiLastRef.current = { key, q: query, round, skipTable, data: null };
+    setQsAiQuery(query);
+    setQsAiLoading(true);
+    setQsAiStatus('');
+    setQsAiOptions([]);
+    setQsError('');
+    try {
+      const res = await authFetch(`${QS_API}/ai-lookup`, {
+        method: 'POST',
+        body: JSON.stringify(skipTable ? { q: query, round, skipTable: true } : { q: query, round })
+      });
+      let data = null;
+      try { data = await res.json(); } catch { /* non-JSON error page: handled below */ }
+      if (reqId !== qsAiReqRef.current) return;
+      if (data && data.match === 'limit') {
+        qsAiLastRef.current.data = data;
+        applyAiResult(data, round, false);
+        return;
+      }
+      if (!res.ok || !data || !data.success) {
+        setQsMatch('');
+        setQsAiStatus('error'); // 429 / 500 / 503: not remembered, so it can be retried
+        return;
+      }
+      qsAiLastRef.current.data = data;
+      applyAiResult(data, round, false);
+    } catch {
+      if (reqId !== qsAiReqRef.current) return;
+      setQsMatch('');
+      setQsAiStatus('error');
+    } finally {
+      if (reqId === qsAiReqRef.current) setQsAiLoading(false);
+    }
+  };
+
+  const retryAiLookup = () => {
+    const last = qsAiLastRef.current;
+    if (last) runAiLookup({ q: last.q, round: last.round, skipTable: last.skipTable }, true);
+  };
+
+  // An AI option without a pattern: search for exactly that exam (round 2, the last round).
+  const pickAiOption = (opt) => {
+    if (opt.patternId) { loadPresetPattern(opt.patternId); return; }
+    const label = String(opt.label || '').slice(0, 80);
+    clearTimeout(qsDebounceRef.current);
+    qsSearchReqRef.current += 1;
+    setQsSearching(false);
+    setQsQuery(label);
+    runAiLookup({ q: label, round: 2 });
+  };
+
+  // Picking from the dropdown wins over any search or AI lookup still running.
+  const pickFromExamList = (id) => {
+    clearTimeout(qsDebounceRef.current);
+    qsSearchReqRef.current += 1;
+    setQsSearching(false);
+    setQsMatch('');
+    setQsResults([]);
+    cancelAiLookup();
+    loadPresetPattern(id);
+  };
+
+  // aiNow: Enter was pressed, so a table 'none' goes to the AI straight away
+  // instead of after the extra 1000 ms wait.
+  const runExamSearch = async (q, aiNow = false) => {
     const reqId = ++qsSearchReqRef.current;
+    clearTimeout(qsAiTimerRef.current);
     setQsSearching(true);
     setQsError('');
     try {
@@ -759,9 +915,22 @@ const AiTests = ({ onStartTest }) => {
         return;
       }
       const results = Array.isArray(data.results) ? data.results : [];
-      setQsMatch(data.match || (results.length ? 'multiple' : 'none'));
+      const match = data.match || (results.length ? 'multiple' : 'none');
+      setQsResultsSource('table');
+      setQsMatch(match);
       setQsResults(results);
       if (data.match === 'single' && results[0]) loadPresetPattern(results[0].id);
+      if (match === 'none' && q.length >= 3) {
+        if (aiNow) {
+          runAiLookup({ q, round: 1 });
+        } else {
+          // Only if nothing new was typed or searched in the meantime, and the
+          // student is still on this screen (a lookup uses one of their daily ones).
+          qsAiTimerRef.current = setTimeout(() => {
+            if (reqId === qsSearchReqRef.current && qsViewRef.current === 'config-standard') runAiLookup({ q, round: 1 });
+          }, 1000);
+        }
+      }
     } catch {
       if (reqId !== qsSearchReqRef.current) return;
       setQsMatch('');
@@ -773,10 +942,12 @@ const AiTests = ({ onStartTest }) => {
   };
 
   // ~400 ms debounce; anything typed later invalidates an in-flight search.
+  // Typing also cancels a pending AI lookup and makes an in-flight one stale.
   const handleQsQueryChange = (value) => {
     setQsQuery(value);
     clearTimeout(qsDebounceRef.current);
     qsSearchReqRef.current += 1;
+    cancelAiLookup();
     const q = value.trim();
     if (q.length < 2) {
       setQsSearching(false);
@@ -788,13 +959,32 @@ const AiTests = ({ onStartTest }) => {
     qsDebounceRef.current = setTimeout(() => runExamSearch(q.slice(0, 80)), 400);
   };
 
-  useEffect(() => () => clearTimeout(qsDebounceRef.current), []);
+  // Enter: search now (no debounce) and, if the table has nothing, ask the AI right away.
+  const handleQsKeyDown = (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = qsQuery.trim();
+    if (q.length < 2) return;
+    clearTimeout(qsDebounceRef.current);
+    cancelAiLookup();
+    runExamSearch(q.slice(0, 80), true);
+  };
+
+  useEffect(() => () => { clearTimeout(qsDebounceRef.current); clearTimeout(qsAiTimerRef.current); }, []);
 
   // Clears every piece of Standard Mock state (search, pattern, edits, title, difficulty).
   const resetQuickSetup = () => {
     clearTimeout(qsDebounceRef.current);
+    clearTimeout(qsAiTimerRef.current);
     qsSearchReqRef.current += 1;
     qsPatternReqRef.current += 1;
+    qsAiReqRef.current += 1;
+    qsAiLastRef.current = null;
+    setQsResultsSource('table');
+    setQsAiLoading(false);
+    setQsAiQuery('');
+    setQsAiOptions([]);
+    setQsAiStatus('');
     setQsQuery('');
     setQsMatch('');
     setQsResults([]);
@@ -805,8 +995,17 @@ const AiTests = ({ onStartTest }) => {
     setPresetEdits([]);
     setPresetLanguage('English');
     setPresetCreditsAvailable(null);
+    setPresetTotalDuration('');
     setStdTitle('');
     setStdDifficulty('Medium');
+  };
+
+  // "Clear" on the summary: start the Standard Mock screen over. The exam
+  // dropdown list (qsList / qsListLoadedRef) stays loaded.
+  const clearStandardMock = () => {
+    resetQuickSetup();
+    if (qsFormTopRef.current) qsFormTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (qsSearchInputRef.current) qsSearchInputRef.current.focus({ preventScroll: true });
   };
 
   // Same as the Customized Test card's onClick on the selection screen.
@@ -816,16 +1015,27 @@ const AiTests = ({ onStartTest }) => {
     setPresetEdits(prev => prev.map((e, i) => (i === idx ? { ...e, [field]: value } : e)));
   };
 
+  // Without sectional timing the paper has ONE timer: the per-section time is
+  // ignored and the whole-paper presetTotalDuration is edited instead. It must
+  // leave at least 1 minute per section, since it is split across them later.
+  const presetIsSectional = Boolean(presetPattern && presetPattern.hasSectionalTiming);
+  const presetTotalDurationValid = isIntInRange(presetTotalDuration, Math.max(1, presetEdits.length), 300);
+  const presetSectionFields = presetIsSectional ? ['questions', 'timeMin', 'marks', 'neg'] : ['questions', 'marks', 'neg'];
+
   // Live totals from the edited values (invalid entries count as 0).
-  const presetTotals = presetEdits.reduce((acc, e) => {
+  const presetSums = presetEdits.reduce((acc, e) => {
     const q = presetFieldValid.questions(e.questions) ? Number(e.questions) : 0;
     const t = presetFieldValid.timeMin(e.timeMin) ? Number(e.timeMin) : 0;
     const m = presetFieldValid.marks(e.marks) ? Number(e.marks) : 0;
     return { questions: acc.questions + q, marks: acc.marks + q * m, duration: acc.duration + t };
   }, { questions: 0, marks: 0, duration: 0 });
-  const presetEditsValid = presetEdits.length > 0 && presetEdits.every(e =>
-    Object.keys(presetFieldValid).every(f => presetFieldValid[f](e[f]))
-  );
+  const presetTotals = {
+    ...presetSums,
+    duration: presetIsSectional ? presetSums.duration : (presetTotalDurationValid ? Number(presetTotalDuration) : 0)
+  };
+  const presetEditsValid = presetEdits.length > 0
+    && presetEdits.every(e => presetSectionFields.every(f => presetFieldValid[f](e[f])))
+    && (presetIsSectional || presetTotalDurationValid);
   const presetCreditsHave = aiLabsCredits ?? presetCreditsAvailable;
   const presetNotEnoughCredits = typeof presetCreditsHave === 'number' && presetCreditsHave < presetTotals.questions;
   const presetCanContinue = Boolean(presetPattern) && presetEditsValid && !presetNotEnoughCredits;
@@ -837,25 +1047,32 @@ const AiTests = ({ onStartTest }) => {
 
   // The Standard Mock's own blueprint for handleGenerateFullTest: ordinary
   // section entries plus the canonical tags (examKey / poolSubject).
-  const buildStandardBlueprint = () => ({
-    isStandardMock: true,
-    title: stdTitle.trim() || presetPattern.displayName,
-    difficulty: stdDifficulty,
-    hasSectionalTiming: Boolean(presetPattern.hasSectionalTiming),
-    sections: presetPattern.sections.map((section, i) => ({
-      name: section.name,
-      time: String(Number(presetEdits[i].timeMin)),
-      qCount: String(Number(presetEdits[i].questions)),
-      marks: String(Number(presetEdits[i].marks)),
-      neg: String(Number(presetEdits[i].neg)),
-      type: 'Objective',
+  // Non-sectional patterns split the one whole-paper time across sections so
+  // the section times add up to it exactly (TestPortal's single timer is that sum).
+  const buildStandardBlueprint = () => {
+    const sectionTimes = presetIsSectional
+      ? presetEdits.map(e => Number(e.timeMin))
+      : splitDurationByQuestions(Number(presetTotalDuration), presetEdits.map(e => Number(e.questions)));
+    return {
+      isStandardMock: true,
+      title: stdTitle.trim() || presetPattern.displayName,
       difficulty: stdDifficulty,
-      language: presetLanguage,
-      poolSubject: section.poolSubject,
-      examKey: presetPattern.examKey,
-      presetPatternId: presetPattern.id
-    }))
-  });
+      hasSectionalTiming: Boolean(presetPattern.hasSectionalTiming),
+      sections: presetPattern.sections.map((section, i) => ({
+        name: section.name,
+        time: String(sectionTimes[i]),
+        qCount: String(Number(presetEdits[i].questions)),
+        marks: String(Number(presetEdits[i].marks)),
+        neg: String(Number(presetEdits[i].neg)),
+        type: 'Objective',
+        difficulty: stdDifficulty,
+        language: presetLanguage,
+        poolSubject: section.poolSubject,
+        examKey: presetPattern.examKey,
+        presetPatternId: presetPattern.id
+      }))
+    };
+  };
 
   const singleFrameLock = ['selection', 'config-topic', 'confirm-topic'].includes(view) || (view === 'config-full' && !fullHasSections);
 
@@ -1441,7 +1658,7 @@ const AiTests = ({ onStartTest }) => {
 
       {view === 'config-standard' && (
         <div style={formWrapper} className="ai-form-wrapper">
-          <div style={formCard} className="ai-form-card">
+          <div style={formCard} className="ai-form-card" ref={qsFormTopRef}>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
               <div style={quotaBadgeStyle}>
                 {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
@@ -1454,17 +1671,20 @@ const AiTests = ({ onStartTest }) => {
             <div style={nestedBox} className="ai-qs-box">
               <label style={miniLabel}>Search exam</label>
               <input
+                ref={qsSearchInputRef}
                 style={inputStyle}
                 placeholder="Type your exam, e.g. SSC CGL Tier 1"
                 value={qsQuery}
                 maxLength={80}
                 onChange={e => handleQsQueryChange(e.target.value)}
+                onKeyDown={handleQsKeyDown}
+                enterKeyHint="search"
               />
               <label style={miniLabel}>Or pick from the list</label>
               <select
                 style={{ ...inputStyle, padding: '11px' }}
                 value={presetPattern ? presetPattern.id : ''}
-                onChange={e => loadPresetPattern(e.target.value)}
+                onChange={e => pickFromExamList(e.target.value)}
                 disabled={qsListLoading && qsList.length === 0}
               >
                 <option value="">{qsListLoading ? 'Loading exams...' : 'Select an exam'}</option>
@@ -1493,9 +1713,64 @@ const AiTests = ({ onStartTest }) => {
                       </button>
                     );
                   })}
+                  {qsResultsSource === 'table' && qsQuery.trim().length >= 3 && !qsAiLoading && (
+                    <button
+                      type="button"
+                      onClick={() => { const q = qsQuery.trim(); setQsMatch(''); setQsResults([]); runAiLookup({ q, round: 1, skipTable: true }); }}
+                      style={qsChipSecondary}
+                    >
+                      None of these — search all exams
+                    </button>
+                  )}
                 </div>
               )}
-              {!qsSearching && qsMatch === 'none' && (
+
+              {qsAiLoading && (
+                <div style={{ ...qsMutedText, marginTop: '4px' }}>
+                  Finding the official pattern for "{qsAiQuery}"… this can take up to 30 seconds.
+                </div>
+              )}
+              {!qsAiLoading && qsAiOptions.length > 0 && (
+                <div style={{ marginTop: '4px' }}>
+                  <div style={{ ...qsMutedText, color: '#475569', fontWeight: '700', marginBottom: '6px' }}>Which one do you mean?</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                    {qsAiOptions.map((opt, i) => {
+                      const active = Boolean(opt.patternId) && presetPattern && presetPattern.id === opt.patternId;
+                      return (
+                        <button
+                          key={`${opt.patternId || 'new'}-${i}`}
+                          type="button"
+                          onClick={() => pickAiOption(opt)}
+                          style={{ ...qsChipStyle, background: active ? ACCENT : '#fff', color: active ? '#fff' : ACCENT }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {!qsAiLoading && qsAiStatus === 'not_found' && (
+                <div style={{ ...qsMutedText, color: '#475569', marginTop: '4px' }}>
+                  We couldn't find an exam called "{qsAiQuery}". Check the spelling or build it yourself in Customized Test.{' '}
+                  <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
+                </div>
+              )}
+              {!qsAiLoading && qsAiStatus === 'limit' && (
+                <div style={{ ...qsMutedText, color: '#475569', marginTop: '4px' }}>
+                  You've used today's 10 new-exam lookups. Pick an exam from the list, try again tomorrow, or use Customized Test.{' '}
+                  <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
+                </div>
+              )}
+              {!qsAiLoading && qsAiStatus === 'error' && (
+                <div style={{ ...qsErrorText, marginTop: '4px' }}>
+                  Couldn't fetch the exam pattern right now. Please try again in a minute.{' '}
+                  <button type="button" onClick={retryAiLookup} style={qsLinkBtn}>Try again</button>
+                </div>
+              )}
+
+              {/* Short queries (2 characters) never go to the AI, so they keep the plain message. */}
+              {!qsSearching && qsMatch === 'none' && qsQuery.trim().length < 3 && (
                 <div style={{ ...qsMutedText, color: '#475569', marginTop: '4px' }}>
                   This exam isn't available yet. You can build it yourself in Customized Test.{' '}
                   <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
@@ -1508,13 +1783,24 @@ const AiTests = ({ onStartTest }) => {
                 <div style={nestedBox} className="ai-qs-summary">
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
                     <h4 style={{ margin: 0, color: '#1e293b', fontWeight: '800', overflowWrap: 'anywhere' }}>{presetPattern.displayName}</h4>
-                    <span style={presetPattern.origin === 'ai_generated' ? qsBadgeWarn : qsBadge}>
+                    <span style={presetPattern.origin === 'ai_generated' && presetPattern.status !== 'verified' ? qsBadgeWarn : qsBadge}>
                       {presetPattern.origin === 'ai_generated'
-                        ? 'AI-generated — check the official notification'
+                        ? (presetPattern.status === 'verified' ? 'Verified pattern' : 'AI-generated — check the official notification')
                         : presetPattern.status === 'verified' ? 'Official pattern' : 'Official pattern · verification pending'}
                     </span>
+                    <button type="button" onClick={clearStandardMock} style={qsClearBtnSmall}>Clear</button>
                   </div>
+                  {presetPattern.origin === 'ai_generated' && presetPattern.status !== 'verified' && (
+                    <p style={qsMutedText}>This pattern was prepared by AI from public information. Section counts and marking may differ from the latest notification — edit them below if needed.</p>
+                  )}
                   {presetPattern.sourceNote && <p style={{ ...qsMutedText, overflowWrap: 'anywhere' }}>{presetPattern.sourceNote}</p>}
+
+                  {!presetIsSectional && (
+                    <div style={{ marginTop: '10px' }}>
+                      <label style={miniLabel}>Total Duration (Mins) — one timer for the whole paper</label>
+                      <input style={{ ...inputStyle, ...(presetTotalDurationValid ? {} : qsInvalidInput) }} type="number" min={Math.max(1, presetEdits.length)} max="300" step="1" value={presetTotalDuration} onChange={ev => setPresetTotalDuration(ev.target.value)} />
+                    </div>
+                  )}
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', margin: '10px 0' }}>
                     {presetPattern.sections.map((sec, i) => {
@@ -1527,11 +1813,13 @@ const AiTests = ({ onStartTest }) => {
                             {sec.qualifying && <span style={qsQualifyingTag}>Qualifying</span>}
                           </div>
                           <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '600', marginBottom: '8px' }}>
-                            {sec.group ? `${sec.group} · ` : ''}{e.questions} Qs · {e.timeMin} min · +{e.marks} / -{e.neg}
+                            {sec.group ? `${sec.group} · ` : ''}{e.questions} Qs{presetIsSectional ? ` · ${e.timeMin} min` : ''} · +{e.marks} / -{e.neg}
                           </div>
-                          <div className="ai-qs-edit-grid" style={qsEditGrid}>
+                          <div className="ai-qs-edit-grid" style={presetIsSectional ? qsEditGrid : qsEditGrid3}>
                             <div><label style={miniLabel}>Questions</label><input style={{ ...inputStyle, ...bad('questions') }} type="number" min="1" max="200" step="1" value={e.questions ?? ''} onChange={ev => updatePresetEdit(i, 'questions', ev.target.value)} /></div>
-                            <div><label style={miniLabel}>Time (Mins)</label><input style={{ ...inputStyle, ...bad('timeMin') }} type="number" min="1" max="300" step="1" value={e.timeMin ?? ''} onChange={ev => updatePresetEdit(i, 'timeMin', ev.target.value)} /></div>
+                            {presetIsSectional && (
+                              <div><label style={miniLabel}>Time (Mins)</label><input style={{ ...inputStyle, ...bad('timeMin') }} type="number" min="1" max="300" step="1" value={e.timeMin ?? ''} onChange={ev => updatePresetEdit(i, 'timeMin', ev.target.value)} /></div>
+                            )}
                             <div><label style={miniLabel}>Correct (+)</label><input style={{ ...inputStyle, ...bad('marks') }} type="number" min="0" step="0.5" value={e.marks ?? ''} onChange={ev => updatePresetEdit(i, 'marks', ev.target.value)} /></div>
                             <div><label style={miniLabel}>Negative (-)</label><input style={{ ...inputStyle, ...bad('neg') }} type="number" min="0" step="0.25" value={e.neg ?? ''} onChange={ev => updatePresetEdit(i, 'neg', ev.target.value)} /></div>
                           </div>
@@ -1540,7 +1828,11 @@ const AiTests = ({ onStartTest }) => {
                     })}
                   </div>
                   {!presetEditsValid && (
-                    <div style={qsErrorText}>Fix the highlighted values: questions 1–200, time 1–300 minutes, marks 0 or more.</div>
+                    <div style={qsErrorText}>
+                      {presetIsSectional
+                        ? 'Fix the highlighted values: questions 1–200, time 1–300 minutes, marks 0 or more.'
+                        : `Fix the highlighted values: questions 1–200, total duration ${Math.max(1, presetEdits.length)}–300 minutes, marks 0 or more.`}
+                    </div>
                   )}
 
                   <div style={qsTotalsRow}>
@@ -1569,7 +1861,7 @@ const AiTests = ({ onStartTest }) => {
                   </div>
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginTop: '12px' }}>
-                    <button type="button" onClick={() => setPresetEdits(makePresetEdits(presetPattern))} style={qsLinkBtn}>Reset to official pattern</button>
+                    <button type="button" onClick={() => { setPresetEdits(makePresetEdits(presetPattern)); setPresetTotalDuration(officialTotalDuration(presetPattern)); }} style={qsLinkBtn}>Reset to official pattern</button>
                     <button type="button" onClick={openCustomizedTest} style={qsLinkBtn}>Open Customized Test</button>
                   </div>
                 </div>
@@ -1591,6 +1883,9 @@ const AiTests = ({ onStartTest }) => {
 
             <div style={{ display: 'flex', gap: '12px', borderTop: '1px solid #e2e8f0', paddingTop: '20px', marginTop: '10px' }}>
               <button onClick={() => setView('selection')} style={cancelBtn}>Back</button>
+              {presetPattern && (
+                <button type="button" onClick={clearStandardMock} style={{ ...cancelBtn, flexShrink: 0 }}>Clear</button>
+              )}
               <button
                 onClick={openStandardConfirm}
                 disabled={!presetCanContinue}
@@ -1623,7 +1918,7 @@ const AiTests = ({ onStartTest }) => {
             <ConfirmRow label="Strict Sectional Timing" value={presetPattern.hasSectionalTiming ? 'Yes' : 'No'} />
             <ConfirmRow label="Total Questions" value={presetTotals.questions} />
             <ConfirmRow label="Total Marks" value={Math.round(presetTotals.marks * 100) / 100} />
-            <ConfirmRow label="Duration" value={`${presetTotals.duration} mins`} />
+            <ConfirmRow label={presetIsSectional ? 'Duration' : 'Duration (whole paper)'} value={`${presetTotals.duration} mins`} />
             <ConfirmRow label="Credits Needed" value={presetTotals.questions} />
 
             <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -1632,7 +1927,7 @@ const AiTests = ({ onStartTest }) => {
                 return (
                   <div key={sec.key || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px' }}>
                     <div style={{ fontWeight: '900', color: '#0f172a', marginBottom: '6px', fontSize: '0.95rem', overflowWrap: 'anywhere' }}>{idx + 1}. {sec.name}</div>
-                    <ConfirmRow label="Duration" value={`${e.timeMin} mins`} />
+                    {presetIsSectional && <ConfirmRow label="Duration" value={`${e.timeMin} mins`} />}
                     <ConfirmRow label="Questions" value={e.questions} />
                     <ConfirmRow label="Marks (+/-)" value={`+${e.marks} / -${e.neg}`} />
                     {sec.qualifying && <ConfirmRow label="Note" value="Qualifying section" />}
@@ -1713,13 +2008,16 @@ const standardActionBtn = { border: 'none', color: '#fff', padding: '12px 24px',
 const qsMutedText = { fontSize: '0.78rem', color: '#64748b', fontWeight: '500', margin: '0 0 10px 0', lineHeight: '1.4' };
 const qsErrorText = { fontSize: '0.78rem', color: '#b91c1c', fontWeight: '600', margin: '0 0 8px 0', lineHeight: '1.4' };
 const qsChipStyle = { padding: '7px 12px', borderRadius: '999px', border: `1px solid ${ACCENT}`, fontSize: '0.8rem', fontWeight: '700', cursor: 'pointer', maxWidth: '100%', overflowWrap: 'anywhere', textAlign: 'left' };
+const qsChipSecondary = { ...qsChipStyle, border: '1px solid #64748b', background: '#fff', color: '#64748b' };
 const qsBadge = { background: '#e0e7ff', color: '#4f46e5', padding: '3px 8px', borderRadius: '8px', fontSize: '0.7rem', fontWeight: '700' };
 const qsBadgeWarn = { ...qsBadge, background: '#fef3c7', color: '#92400e' };
 const qsQualifyingTag = { background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: '6px', fontSize: '0.65rem', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.3px' };
 const qsSectionCard = { background: '#fff', padding: '10px 12px', borderRadius: '10px', border: '1px solid #E4E1F5', minWidth: 0 };
 const qsEditGrid = { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' };
+const qsEditGrid3 = { ...qsEditGrid, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }; // no per-section time (one combined timer)
 const qsInvalidInput = { border: '1px solid #ef4444', background: '#fef2f2' };
 const qsTotalsRow = { display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: '0.82rem', color: '#334155', fontWeight: '600', padding: '10px 0', borderTop: '1px solid #E4E1F5', borderBottom: '1px solid #E4E1F5' };
+const qsClearBtnSmall = { marginLeft: 'auto', padding: '4px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer', flexShrink: 0 };
 const qsLinkBtn = { background: 'none', border: 'none', padding: 0, color: ACCENT, fontWeight: '700', fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' };
 
 export default AiTests;
