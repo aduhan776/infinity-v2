@@ -100,11 +100,11 @@ const AiTests = ({ onStartTest }) => {
   const [qsPatternLoading, setQsPatternLoading] = useState(false);
   const [presetPattern, setPresetPattern] = useState(null);
   const [presetEdits, setPresetEdits] = useState([]); // per section: { questions, timeMin, marks, neg } as strings
-  const [presetLanguage, setPresetLanguage] = useState('English');
+  // Choice groups (e.g. SSC GD Part D: English OR Hindi): { [choiceGroup]: chosen section key, '' = not chosen yet }
+  const [presetChoices, setPresetChoices] = useState({});
   const [presetCreditsAvailable, setPresetCreditsAvailable] = useState(null);
   const [presetTotalDuration, setPresetTotalDuration] = useState(''); // whole-paper time, used when the pattern has no sectional timing
   const [stdTitle, setStdTitle] = useState('');
-  const [stdDifficulty, setStdDifficulty] = useState('Medium');
   const qsDebounceRef = useRef(null);
   const qsSearchReqRef = useRef(0);   // only the latest search response is used
   const qsPatternReqRef = useRef(0);  // only the latest pattern load is used
@@ -239,6 +239,86 @@ const AiTests = ({ onStartTest }) => {
     return () => clearInterval(intervalInstance);
   }, [cooldown]);
 
+  // Reads a backend JSON response. Never executes response text. Valid JSON
+  // can fail the backslash cleanup (e.g. LaTeX like "\\alpha"), so it retries
+  // with plain JSON.parse: the whole text, then only the {...} part, then the
+  // {...} part with the same cleanup.
+  const readJsonResponse = async (response) => {
+    const rawText = await response.text();
+    const fixSlashes = (t) => t.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, "\\\\");
+    const isolated = rawText.substring(rawText.indexOf('{'), rawText.lastIndexOf('}') + 1);
+    for (const candidate of [fixSlashes(rawText), rawText, isolated, fixSlashes(isolated)]) {
+      try { return JSON.parse(candidate); } catch { /* try the next candidate */ }
+    }
+    console.log("🚨 --- INFINITY CRIME SCENE INSPECTION --- 🚨");
+    console.log("Raw Response Dump:", rawText);
+    throw new Error(`Data format corrupted. Backend response can't be parsed.`);
+  };
+
+  // ======================================================================
+  // 🧭 STANDARD MOCK: one section from the new question engine
+  // POST /api/pool/get-questions { source: 'mock', examPatternId, sectionKey }
+  // The backend picks the subjects, chapters and level from the exam's
+  // syllabus — the frontend only says which section and how many.
+  // Up to 25 per call, so a GA section's subject weights split cleanly.
+  // servedIds is shared across the whole paper (no repeats between batches).
+  // Returns { questions, notAvailable }.
+  // ======================================================================
+  const fetchMockSectionQuestions = async (sec, sectionNo, sectionTotal, servedIds) => {
+    const target = parseInt(sec.qCount);
+    const collected = [];
+    let calls = 0;
+    const maxCalls = Math.ceil(target / 25) + 2; // a little room if a batch comes back short
+
+    while (collected.length < target && calls < maxCalls) {
+      calls += 1;
+      const batch = Math.min(25, target - collected.length);
+      setLoadingMessage(`Section ${sectionNo} of ${sectionTotal} · ${sec.name}: questions ${collected.length + 1}–${collected.length + batch}... Please wait`);
+
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          source: 'mock',
+          examPatternId: sec.presetPatternId,
+          sectionKey: sec.sectionKey,
+          count: batch,
+          type: 'Objective',
+          origin: 'ailabs',
+          excludeIds: servedIds.slice(-600)
+        })
+      });
+      const data = await readJsonResponse(response);
+
+      if (data && data.notAvailable) return { questions: [], notAvailable: true };
+      if (data && data.insufficientCredits) {
+        updateCredits({ aiLabsCredits: data.available ?? 0 });
+        throw new Error("You do not have enough question credits in AI Labs for this test.");
+      }
+      if (!data || !data.success) throw new Error((data && data.error) || `Could not build the "${sec.name}" section.`);
+      const got = Array.isArray(data.questions) ? data.questions : [];
+      if (got.length === 0) break;
+
+      for (const q of got) {
+        servedIds.push(q.id);
+        collected.push({
+          id: q.id,
+          type: 'Objective',
+          question: q.question,
+          options: q.options || ["Option A", "Option B", "Option C", "Option D"],
+          correct: null,
+          marks: `+${parseFloat(sec.marks || 2.0).toFixed(1)}`,
+          neg: `-${parseFloat(sec.neg || 0.5).toFixed(2)}`,
+          explanation: null,
+          subject: q.subject || null,
+          topic: q.topic || null
+        });
+      }
+    }
+
+    if (collected.length === 0) throw new Error(`Could not build the "${sec.name}" section. Please try again.`);
+    return { questions: collected, notAvailable: false };
+  };
+
   // ======================================================================
   // ⚡ HARDENED BATCHING ENGINE WITH DYNAMIC PARSER EXTRACTIONS
   // ======================================================================
@@ -277,34 +357,7 @@ const AiTests = ({ onStartTest }) => {
         })
       });
 
-      const rawText = await response.text();
-      let data;
-
-      try {
-        const cleanPayload = rawText.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, "\\\\");
-        data = JSON.parse(cleanPayload);
-      } catch (e) {
-        try {
-          // Never execute response text. Valid JSON can fail the backslash cleanup above
-          // (e.g. LaTeX like "\\alpha"), so retry with plain JSON.parse: the whole text,
-          // then only the {...} part, then the {...} part with the same cleanup.
-          const isolatedObjectString = rawText.substring(rawText.indexOf('{'), rawText.lastIndexOf('}') + 1);
-          const candidates = [
-            rawText,
-            isolatedObjectString,
-            isolatedObjectString.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, "\\\\")
-          ];
-          let parsedOk = false;
-          for (const candidate of candidates) {
-            try { data = JSON.parse(candidate); parsedOk = true; break; } catch { /* try the next candidate */ }
-          }
-          if (!parsedOk) throw new Error('No JSON candidate could be parsed');
-        } catch (innerError) {
-          console.log("🚨 --- INFINITY CRIME SCENE INSPECTION --- 🚨");
-          console.log("Raw Response Dump:", rawText);
-          throw new Error(`Data format corrupted. Backend response can't be parsed.`);
-        }
-      }
+      const data = await readJsonResponse(response);
       
       if (data && data.insufficientCredits) {
         // The pre-check should normally catch this before any batch runs;
@@ -375,7 +428,8 @@ const AiTests = ({ onStartTest }) => {
     // Standard Mock Test passes its own blueprint, so it never touches the Customized Test form.
     const bp = blueprint && blueprint.isStandardMock ? blueprint : null;
     const title = bp ? bp.title : testTitle;
-    const difficulty = bp ? bp.difficulty : fullDifficulty;
+    // Standard Mock has no difficulty: the level comes from the exam's syllabus.
+    const difficulty = bp ? null : fullDifficulty;
     const hasSections = bp ? true : fullHasSections;
     const sections = bp ? bp.sections : aiSections;
     const sectionalTiming = bp ? bp.hasSectionalTiming : hasSectionalTiming;
@@ -399,7 +453,7 @@ const AiTests = ({ onStartTest }) => {
       const generatedTestId = "AI-FULL-" + Date.now();
       let finalStructure = {
         id: generatedTestId,
-        title: `${titleLabel}: ${title} [${difficulty}]`,
+        title: bp ? `${titleLabel}: ${title}` : `${titleLabel}: ${title} [${difficulty}]`,
       };
 
       // 💳 Price the whole paper up front — Subjective questions cost double,
@@ -425,26 +479,38 @@ const AiTests = ({ onStartTest }) => {
       if (hasSections) {
         if (sections.length === 0) { alert("Please add at least one section to build the test blueprint."); setLoading(false); processingRef.current = false; return; }
         
-        const totalQuestions = sections.reduce((acc, s) => acc + parseInt(s.qCount), 0);
-        const totalDuration = sections.reduce((acc, s) => acc + parseInt(s.time), 0);
         const compiledSections = [];
+        const skippedSections = [];  // Standard Mock: sections we can't practise yet (typing, physical...)
+        const shortSections = [];    // Standard Mock: sections that came back with fewer questions
+        const mockServedIds = [];    // Standard Mock: every id served so far in this paper
 
-        for (const sec of sections) {
-          // Standard Mock (preset) sections carry canonical tags: the exam is the
-          // pattern's examKey and the subject is the section's poolSubject, with
-          // no topic (whole subject), so all students share one pool per exam.
+        for (const [secIdx, sec] of sections.entries()) {
+          // Standard Mock sections go to the new engine with just the exam
+          // pattern + section key; the backend picks subjects, chapters and level.
+          if (bp) {
+            const { questions: mockQuestions, notAvailable } = await fetchMockSectionQuestions(sec, secIdx + 1, sections.length, mockServedIds);
+            if (notAvailable) { skippedSections.push(sec.name); continue; }
+            if (mockQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${mockQuestions.length} of ${parseInt(sec.qCount)})`);
+            compiledSections.push({
+              name: sec.name,
+              time: parseInt(sec.time),
+              language: sec.language,
+              questions: mockQuestions
+            });
+            continue;
+          }
+
           // Customized Test sections keep the original arguments unchanged.
-          const isPresetSection = Boolean(sec.poolSubject);
           const sectionalQuestions = await fetchInBatches(
-            isPresetSection ? sec.examKey : title, 
-            isPresetSection ? '' : sec.name, 
+            title, 
+            sec.name, 
             parseInt(sec.qCount), 
             sec.type, 
             sec.difficulty, 
             sec.language, 
             sec.marks, 
             sec.neg,
-            isPresetSection ? sec.poolSubject : sec.name // 🐛 FIX: backend's /api/pool/build-test requires `subject`
+            sec.name // 🐛 FIX: backend's /api/pool/build-test requires `subject`
                      // and rejects the request with "Subject/Section missing"
                      // when it's blank. This call never passed the 10th
                      // (subject) argument, so it always fell through to the
@@ -460,11 +526,24 @@ const AiTests = ({ onStartTest }) => {
           });
         }
 
-        finalStructure.time = totalDuration;
-        finalStructure.questions = totalQuestions;
+        if (compiledSections.length === 0) {
+          throw new Error("None of this exam's sections can be practised yet, so no test was created. You were not charged.");
+        }
+
+        // Totals come from what was actually built (a skipped or short section
+        // must not inflate the paper's question count or timer).
+        finalStructure.time = compiledSections.reduce((acc, s) => acc + s.time, 0);
+        finalStructure.questions = compiledSections.reduce((acc, s) => acc + s.questions.length, 0);
         finalStructure.hasSectionalTiming = sectionalTiming;
         finalStructure.sections = compiledSections;
-        finalStructure.mode = `Mixed / Sectional (${difficulty})`;
+        finalStructure.mode = bp ? 'Standard Mock (exam pattern)' : `Mixed / Sectional (${difficulty})`;
+
+        if (skippedSections.length || shortSections.length) {
+          const notes = [];
+          if (skippedSections.length) notes.push(`Left out (practice not available yet): ${skippedSections.join(', ')}.`);
+          if (shortSections.length) notes.push(`Fewer questions than asked: ${shortSections.join(', ')}.`);
+          alert(`${notes.join('\n')}\n\nYou are only charged for the questions in your test.`);
+        }
 
       } else {
         if (!fullQCount || !fullDuration) { alert("Please enter the question count and duration."); setLoading(false); processingRef.current = false; return; }
@@ -735,6 +814,29 @@ const AiTests = ({ onStartTest }) => {
     neg: isNonNegNumber
   };
 
+  // Choice groups: the student's last pick per exam + group is remembered on
+  // this device, so the next mock of the same exam starts with it selected.
+  const CHOICE_STORE_PREFIX = 'neux-section-choice';
+  const loadRememberedChoices = (pattern) => {
+    const sections = pattern.sections || [];
+    const choices = {};
+    for (const s of sections) {
+      if (!s.choiceGroup || choices[s.choiceGroup] !== undefined) continue;
+      let saved = null;
+      try { saved = localStorage.getItem(`${CHOICE_STORE_PREFIX}:${pattern.id}:${s.choiceGroup}`); } catch { /* storage unavailable */ }
+      const stillValid = saved && sections.some(x => x.choiceGroup === s.choiceGroup && x.key === saved);
+      choices[s.choiceGroup] = stillValid ? saved : '';
+    }
+    return choices;
+  };
+  const choosePresetSection = (group, key) => {
+    setPresetChoices(prev => ({ ...prev, [group]: key }));
+    if (!presetPattern) return;
+    try {
+      if (key) localStorage.setItem(`${CHOICE_STORE_PREFIX}:${presetPattern.id}:${group}`, key);
+    } catch { /* storage unavailable: the choice still works for this test */ }
+  };
+
   const loadExamList = async () => {
     if (qsListLoadedRef.current) return;
     qsListLoadedRef.current = true;
@@ -771,6 +873,7 @@ const AiTests = ({ onStartTest }) => {
         return;
       }
       setPresetPattern(data.pattern);
+      setPresetChoices(loadRememberedChoices(data.pattern));
       setPresetEdits(makePresetEdits(data.pattern));
       setPresetTotalDuration(officialTotalDuration(data.pattern));
       const available = data.credits && typeof data.credits.available === 'number' ? data.credits.available : null;
@@ -972,7 +1075,7 @@ const AiTests = ({ onStartTest }) => {
 
   useEffect(() => () => { clearTimeout(qsDebounceRef.current); clearTimeout(qsAiTimerRef.current); }, []);
 
-  // Clears every piece of Standard Mock state (search, pattern, edits, title, difficulty).
+  // Clears every piece of Standard Mock state (search, pattern, edits, choices, title).
   const resetQuickSetup = () => {
     clearTimeout(qsDebounceRef.current);
     clearTimeout(qsAiTimerRef.current);
@@ -993,11 +1096,10 @@ const AiTests = ({ onStartTest }) => {
     setQsPatternLoading(false);
     setPresetPattern(null);
     setPresetEdits([]);
-    setPresetLanguage('English');
+    setPresetChoices({});
     setPresetCreditsAvailable(null);
     setPresetTotalDuration('');
     setStdTitle('');
-    setStdDifficulty('Medium');
   };
 
   // "Clear" on the summary: start the Standard Mock screen over. The exam
@@ -1019,11 +1121,21 @@ const AiTests = ({ onStartTest }) => {
   // ignored and the whole-paper presetTotalDuration is edited instead. It must
   // leave at least 1 minute per section, since it is split across them later.
   const presetIsSectional = Boolean(presetPattern && presetPattern.hasSectionalTiming);
-  const presetTotalDurationValid = isIntInRange(presetTotalDuration, Math.max(1, presetEdits.length), 300);
+
+  // Sections that are in the paper: every normal section, plus only the chosen
+  // one of each choice group. Totals, checks and the blueprint use only these.
+  const presetSections = presetPattern ? presetPattern.sections : [];
+  const presetActiveIdx = presetSections
+    .map((sec, i) => (!sec.choiceGroup || presetChoices[sec.choiceGroup] === sec.key ? i : -1))
+    .filter(i => i >= 0);
+  const presetChoicesComplete = presetSections.every(sec => !sec.choiceGroup || Boolean(presetChoices[sec.choiceGroup]));
+  const presetActiveEdits = presetActiveIdx.map(i => presetEdits[i]).filter(Boolean);
+
+  const presetTotalDurationValid = isIntInRange(presetTotalDuration, Math.max(1, presetActiveIdx.length), 300);
   const presetSectionFields = presetIsSectional ? ['questions', 'timeMin', 'marks', 'neg'] : ['questions', 'marks', 'neg'];
 
   // Live totals from the edited values (invalid entries count as 0).
-  const presetSums = presetEdits.reduce((acc, e) => {
+  const presetSums = presetActiveEdits.reduce((acc, e) => {
     const q = presetFieldValid.questions(e.questions) ? Number(e.questions) : 0;
     const t = presetFieldValid.timeMin(e.timeMin) ? Number(e.timeMin) : 0;
     const m = presetFieldValid.marks(e.marks) ? Number(e.marks) : 0;
@@ -1033,12 +1145,12 @@ const AiTests = ({ onStartTest }) => {
     ...presetSums,
     duration: presetIsSectional ? presetSums.duration : (presetTotalDurationValid ? Number(presetTotalDuration) : 0)
   };
-  const presetEditsValid = presetEdits.length > 0
-    && presetEdits.every(e => presetSectionFields.every(f => presetFieldValid[f](e[f])))
+  const presetEditsValid = presetActiveEdits.length > 0
+    && presetActiveEdits.every(e => presetSectionFields.every(f => presetFieldValid[f](e[f])))
     && (presetIsSectional || presetTotalDurationValid);
   const presetCreditsHave = aiLabsCredits ?? presetCreditsAvailable;
   const presetNotEnoughCredits = typeof presetCreditsHave === 'number' && presetCreditsHave < presetTotals.questions;
-  const presetCanContinue = Boolean(presetPattern) && presetEditsValid && !presetNotEnoughCredits;
+  const presetCanContinue = Boolean(presetPattern) && presetChoicesComplete && presetEditsValid && !presetNotEnoughCredits;
 
   const openStandardConfirm = () => {
     if (!presetCanContinue) return;
@@ -1046,31 +1158,33 @@ const AiTests = ({ onStartTest }) => {
   };
 
   // The Standard Mock's own blueprint for handleGenerateFullTest: ordinary
-  // section entries plus the canonical tags (examKey / poolSubject).
+  // section entries plus the exam pattern id + section key the engine needs.
+  // Only the sections in the paper (chosen alternative of each choice group).
   // Non-sectional patterns split the one whole-paper time across sections so
   // the section times add up to it exactly (TestPortal's single timer is that sum).
   const buildStandardBlueprint = () => {
     const sectionTimes = presetIsSectional
-      ? presetEdits.map(e => Number(e.timeMin))
-      : splitDurationByQuestions(Number(presetTotalDuration), presetEdits.map(e => Number(e.questions)));
+      ? presetActiveEdits.map(e => Number(e.timeMin))
+      : splitDurationByQuestions(Number(presetTotalDuration), presetActiveEdits.map(e => Number(e.questions)));
     return {
       isStandardMock: true,
       title: stdTitle.trim() || presetPattern.displayName,
-      difficulty: stdDifficulty,
       hasSectionalTiming: Boolean(presetPattern.hasSectionalTiming),
-      sections: presetPattern.sections.map((section, i) => ({
-        name: section.name,
-        time: String(sectionTimes[i]),
-        qCount: String(Number(presetEdits[i].questions)),
-        marks: String(Number(presetEdits[i].marks)),
-        neg: String(Number(presetEdits[i].neg)),
-        type: 'Objective',
-        difficulty: stdDifficulty,
-        language: presetLanguage,
-        poolSubject: section.poolSubject,
-        examKey: presetPattern.examKey,
-        presetPatternId: presetPattern.id
-      }))
+      sections: presetActiveIdx.map((secIdx, n) => {
+        const section = presetPattern.sections[secIdx];
+        const e = presetEdits[secIdx];
+        return {
+          name: section.name,
+          time: String(sectionTimes[n]),
+          qCount: String(Number(e.questions)),
+          marks: String(Number(e.marks)),
+          neg: String(Number(e.neg)),
+          type: 'Objective',
+          language: 'English',
+          sectionKey: section.key,
+          presetPatternId: presetPattern.id
+        };
+      })
     };
   };
 
@@ -1798,40 +1912,81 @@ const AiTests = ({ onStartTest }) => {
                   {!presetIsSectional && (
                     <div style={{ marginTop: '10px' }}>
                       <label style={miniLabel}>Total Duration (Mins) — one timer for the whole paper</label>
-                      <input style={{ ...inputStyle, ...(presetTotalDurationValid ? {} : qsInvalidInput) }} type="number" min={Math.max(1, presetEdits.length)} max="300" step="1" value={presetTotalDuration} onChange={ev => setPresetTotalDuration(ev.target.value)} />
+                      <input style={{ ...inputStyle, ...(presetTotalDurationValid ? {} : qsInvalidInput) }} type="number" min={Math.max(1, presetActiveIdx.length)} max="300" step="1" value={presetTotalDuration} onChange={ev => setPresetTotalDuration(ev.target.value)} />
                     </div>
                   )}
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', margin: '10px 0' }}>
                     {presetPattern.sections.map((sec, i) => {
-                      const e = presetEdits[i] || {};
-                      const bad = (f) => (presetFieldValid[f](e[f] ?? '') ? {} : qsInvalidInput);
+                      // Editable values of one section (used for normal sections
+                      // and for the chosen section inside a choice group).
+                      const renderSectionBody = (secX, idx) => {
+                        const e = presetEdits[idx] || {};
+                        const bad = (f) => (presetFieldValid[f](e[f] ?? '') ? {} : qsInvalidInput);
+                        return (
+                          <>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
+                              <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#0f172a', overflowWrap: 'anywhere' }}>{secX.name}</span>
+                              {secX.qualifying && <span style={qsQualifyingTag}>Qualifying</span>}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '600', marginBottom: '8px' }}>
+                              {secX.group ? `${secX.group} · ` : ''}{e.questions} Qs{presetIsSectional ? ` · ${e.timeMin} min` : ''} · +{e.marks} / -{e.neg}
+                            </div>
+                            <div className="ai-qs-edit-grid" style={presetIsSectional ? qsEditGrid : qsEditGrid3}>
+                              <div><label style={miniLabel}>Questions</label><input style={{ ...inputStyle, ...bad('questions') }} type="number" min="1" max="200" step="1" value={e.questions ?? ''} onChange={ev => updatePresetEdit(idx, 'questions', ev.target.value)} /></div>
+                              {presetIsSectional && (
+                                <div><label style={miniLabel}>Time (Mins)</label><input style={{ ...inputStyle, ...bad('timeMin') }} type="number" min="1" max="300" step="1" value={e.timeMin ?? ''} onChange={ev => updatePresetEdit(idx, 'timeMin', ev.target.value)} /></div>
+                              )}
+                              <div><label style={miniLabel}>Correct (+)</label><input style={{ ...inputStyle, ...bad('marks') }} type="number" min="0" step="0.5" value={e.marks ?? ''} onChange={ev => updatePresetEdit(idx, 'marks', ev.target.value)} /></div>
+                              <div><label style={miniLabel}>Negative (-)</label><input style={{ ...inputStyle, ...bad('neg') }} type="number" min="0" step="0.25" value={e.neg ?? ''} onChange={ev => updatePresetEdit(idx, 'neg', ev.target.value)} /></div>
+                            </div>
+                          </>
+                        );
+                      };
+
+                      if (!sec.choiceGroup) {
+                        return <div key={sec.key || i} style={qsSectionCard}>{renderSectionBody(sec, i)}</div>;
+                      }
+
+                      // Choice group: one card with a compulsory dropdown, shown
+                      // where the group's first section is; the others are skipped.
+                      const firstOfGroup = presetPattern.sections.findIndex(x => x.choiceGroup === sec.choiceGroup);
+                      if (firstOfGroup !== i) return null;
+                      const groupSections = presetPattern.sections
+                        .map((x, idx) => ({ x, idx }))
+                        .filter(({ x }) => x.choiceGroup === sec.choiceGroup);
+                      const chosenKey = presetChoices[sec.choiceGroup] || '';
+                      const chosen = groupSections.find(({ x }) => x.key === chosenKey);
                       return (
-                        <div key={sec.key || i} style={qsSectionCard}>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
-                            <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#0f172a', overflowWrap: 'anywhere' }}>{sec.name}</span>
-                            {sec.qualifying && <span style={qsQualifyingTag}>Qualifying</span>}
-                          </div>
-                          <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '600', marginBottom: '8px' }}>
-                            {sec.group ? `${sec.group} · ` : ''}{e.questions} Qs{presetIsSectional ? ` · ${e.timeMin} min` : ''} · +{e.marks} / -{e.neg}
-                          </div>
-                          <div className="ai-qs-edit-grid" style={presetIsSectional ? qsEditGrid : qsEditGrid3}>
-                            <div><label style={miniLabel}>Questions</label><input style={{ ...inputStyle, ...bad('questions') }} type="number" min="1" max="200" step="1" value={e.questions ?? ''} onChange={ev => updatePresetEdit(i, 'questions', ev.target.value)} /></div>
-                            {presetIsSectional && (
-                              <div><label style={miniLabel}>Time (Mins)</label><input style={{ ...inputStyle, ...bad('timeMin') }} type="number" min="1" max="300" step="1" value={e.timeMin ?? ''} onChange={ev => updatePresetEdit(i, 'timeMin', ev.target.value)} /></div>
-                            )}
-                            <div><label style={miniLabel}>Correct (+)</label><input style={{ ...inputStyle, ...bad('marks') }} type="number" min="0" step="0.5" value={e.marks ?? ''} onChange={ev => updatePresetEdit(i, 'marks', ev.target.value)} /></div>
-                            <div><label style={miniLabel}>Negative (-)</label><input style={{ ...inputStyle, ...bad('neg') }} type="number" min="0" step="0.25" value={e.neg ?? ''} onChange={ev => updatePresetEdit(i, 'neg', ev.target.value)} /></div>
-                          </div>
+                        <div key={`choice-${sec.choiceGroup}`} style={{ ...qsSectionCard, ...(chosen ? {} : qsChoiceMissing) }}>
+                          <label style={miniLabel}>
+                            {sec.group ? `${sec.group} — choose one` : 'Choose one section'} <span style={mandatoryStar}>*</span>
+                          </label>
+                          <select
+                            style={{ ...inputStyle, padding: '11px', ...(chosen ? {} : qsInvalidInput) }}
+                            value={chosenKey}
+                            onChange={ev => choosePresetSection(sec.choiceGroup, ev.target.value)}
+                          >
+                            <option value="">Select one</option>
+                            {groupSections.map(({ x }) => (
+                              <option key={x.key} value={x.key}>{x.name}</option>
+                            ))}
+                          </select>
+                          {chosen
+                            ? renderSectionBody(chosen.x, chosen.idx)
+                            : <div style={{ ...qsMutedText, margin: 0 }}>You attempt only one of these in the real exam. Pick yours to continue.</div>}
                         </div>
                       );
                     })}
                   </div>
+                  {!presetChoicesComplete && (
+                    <div style={qsErrorText}>Choose one option in the section marked * to continue.</div>
+                  )}
                   {!presetEditsValid && (
                     <div style={qsErrorText}>
                       {presetIsSectional
                         ? 'Fix the highlighted values: questions 1–200, time 1–300 minutes, marks 0 or more.'
-                        : `Fix the highlighted values: questions 1–200, total duration ${Math.max(1, presetEdits.length)}–300 minutes, marks 0 or more.`}
+                        : `Fix the highlighted values: questions 1–200, total duration ${Math.max(1, presetActiveIdx.length)}–300 minutes, marks 0 or more.`}
                     </div>
                   )}
 
@@ -1842,13 +1997,9 @@ const AiTests = ({ onStartTest }) => {
                     <span>Sectional timing: <b>{presetPattern.hasSectionalTiming ? 'Yes' : 'No'}</b></span>
                   </div>
 
-                  <div style={{ marginTop: '12px' }}>
-                    <label style={miniLabel}>Paper Language</label>
-                    <select style={{ ...inputStyle, padding: '11px' }} value={presetLanguage} onChange={ev => setPresetLanguage(ev.target.value)}>
-                      <option value="English">English</option>
-                      <option value="Hindi">Hindi</option>
-                    </select>
-                  </div>
+                  <p style={{ ...qsMutedText, marginTop: '12px' }}>
+                    Questions are in English (the Hindi section is in Hindi). Hindi-medium papers are coming soon.
+                  </p>
 
                   <div style={{ fontSize: '0.85rem', fontWeight: '700', color: presetNotEnoughCredits ? '#b91c1c' : '#1e293b', lineHeight: '1.5' }}>
                     This mock needs {presetTotals.questions} question credit{presetTotals.questions === 1 ? '' : 's'}.
@@ -1869,14 +2020,6 @@ const AiTests = ({ onStartTest }) => {
                 <div style={{ marginBottom: '2px' }}>
                   <label style={labelStyle}>Test Title (optional)</label>
                   <input style={inputStyle} placeholder={presetPattern.displayName} value={stdTitle} onChange={e => setStdTitle(e.target.value)} />
-                </div>
-                <div>
-                  <label style={labelStyle}>Difficulty Level</label>
-                  <select style={{ ...inputStyle, padding: '11px' }} value={stdDifficulty} onChange={e => setStdDifficulty(e.target.value)}>
-                    <option value="Easy">Easy</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Tough">Tough</option>
-                  </select>
                 </div>
               </>
             )}
@@ -1913,8 +2056,7 @@ const AiTests = ({ onStartTest }) => {
 
             <ConfirmRow label="Exam Pattern" value={presetPattern.displayName} />
             <ConfirmRow label="Test Title" value={stdTitle.trim() || presetPattern.displayName} />
-            <ConfirmRow label="Difficulty" value={stdDifficulty} />
-            <ConfirmRow label="Language" value={presetLanguage} />
+            <ConfirmRow label="Language" value="English (Hindi section in Hindi)" />
             <ConfirmRow label="Strict Sectional Timing" value={presetPattern.hasSectionalTiming ? 'Yes' : 'No'} />
             <ConfirmRow label="Total Questions" value={presetTotals.questions} />
             <ConfirmRow label="Total Marks" value={Math.round(presetTotals.marks * 100) / 100} />
@@ -1922,11 +2064,12 @@ const AiTests = ({ onStartTest }) => {
             <ConfirmRow label="Credits Needed" value={presetTotals.questions} />
 
             <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {presetPattern.sections.map((sec, idx) => {
-                const e = presetEdits[idx] || {};
+              {presetActiveIdx.map((secIdx, n) => {
+                const sec = presetPattern.sections[secIdx];
+                const e = presetEdits[secIdx] || {};
                 return (
-                  <div key={sec.key || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px' }}>
-                    <div style={{ fontWeight: '900', color: '#0f172a', marginBottom: '6px', fontSize: '0.95rem', overflowWrap: 'anywhere' }}>{idx + 1}. {sec.name}</div>
+                  <div key={sec.key || secIdx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px' }}>
+                    <div style={{ fontWeight: '900', color: '#0f172a', marginBottom: '6px', fontSize: '0.95rem', overflowWrap: 'anywhere' }}>{n + 1}. {sec.name}</div>
                     {presetIsSectional && <ConfirmRow label="Duration" value={`${e.timeMin} mins`} />}
                     <ConfirmRow label="Questions" value={e.questions} />
                     <ConfirmRow label="Marks (+/-)" value={`+${e.marks} / -${e.neg}`} />
@@ -2016,6 +2159,7 @@ const qsSectionCard = { background: '#fff', padding: '10px 12px', borderRadius: 
 const qsEditGrid = { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' };
 const qsEditGrid3 = { ...qsEditGrid, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }; // no per-section time (one combined timer)
 const qsInvalidInput = { border: '1px solid #ef4444', background: '#fef2f2' };
+const qsChoiceMissing = { border: '1px solid #fca5a5', background: '#fffafa' };
 const qsTotalsRow = { display: 'flex', flexWrap: 'wrap', gap: '6px 16px', fontSize: '0.82rem', color: '#334155', fontWeight: '600', padding: '10px 0', borderTop: '1px solid #E4E1F5', borderBottom: '1px solid #E4E1F5' };
 const qsClearBtnSmall = { marginLeft: 'auto', padding: '4px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontSize: '0.75rem', fontWeight: '700', cursor: 'pointer', flexShrink: 0 };
 const qsLinkBtn = { background: 'none', border: 'none', padding: 0, color: ACCENT, fontWeight: '700', fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' };
