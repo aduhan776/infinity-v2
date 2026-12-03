@@ -3,6 +3,8 @@ import { supabase } from '../supabaseClient';
 import { authFetch } from '../utils/apiClient';
 import { useUserData } from '../context/UserDataContext';
 import useBackClose from '../hooks/useBackClose';
+import TopicMatcher from '../components/TopicMatcher';
+import ExamPicker from '../components/ExamPicker';
 
 const ConfirmRow = ({ label, value }) => (
   <div className="ai-confirm-row" style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '10px 0', borderBottom: '1px solid #f1f5f9' }}>
@@ -33,6 +35,14 @@ const SubjectiveCostNote = () => (
   </div>
 );
 
+// Language note for the Topic Wise and Customized Test forms (there is no
+// language picker: the engine serves English, and the Hindi subject in Hindi).
+const LanguageNote = () => (
+  <p style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '500', margin: '0 0 12px 0', lineHeight: '1.4' }}>
+    Questions are in English (Hindi subject in Hindi). Hindi-medium is coming soon.
+  </p>
+);
+
 const AiTests = ({ onStartTest }) => {
   const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, ai-summary
   const [aiTestDetails, setAiTestDetails] = useState(null);
@@ -45,16 +55,23 @@ const AiTests = ({ onStartTest }) => {
 
   // --- COMMON METADATA STATES ---
   const [testTitle, setTestTitle] = useState('');
-  const [targetExam, setTargetExam] = useState('');
-  const [topicSubjectSection, setTopicSubjectSection] = useState('');
-  const [topicName, setTopicName] = useState('');
   const [globalTime, setGlobalTime] = useState('');
 
-  // --- DIFFICULTY & LANGUAGE GLOBAL STATES ---
-  const [fullDifficulty, setFullDifficulty] = useState('Medium'); 
-  const [fullLanguage, setFullLanguage] = useState('English'); 
-  const [topicDifficulty, setTopicDifficulty] = useState('Medium'); 
-  const [topicLanguage, setTopicLanguage] = useState('English'); 
+  // --- NEW QUESTION ENGINE: exam, subject and topic choices ---
+  // Exams come from ExamPicker ({ id, displayName } | null; id is null for a
+  // typed exam that is not in our list). Topics come from TopicMatcher (a
+  // match-topic option or an off-syllabus { kind: 'offSyllabus', subject, text }).
+  const [topicExam, setTopicExam] = useState(null);
+  const [topicSubject, setTopicSubject] = useState(''); // '' = any subject
+  const [topicOption, setTopicOption] = useState(null);
+  const [fullExam, setFullExam] = useState(null);       // optional for the Customized Test
+  const [fullTopicOption, setFullTopicOption] = useState(null); // Single Flat Paper
+  const [secTopicOption, setSecTopicOption] = useState(null);   // section being added / edited
+  const [secFormKey, setSecFormKey] = useState(0);      // remounts the section TopicMatcher on save / edit / cancel
+  // Subjects from GET /api/pool/taxonomy (loaded once, when a Topic or Customized form opens).
+  const [poolSubjects, setPoolSubjects] = useState([]);
+  const [poolSubjectsError, setPoolSubjectsError] = useState('');
+  const poolTaxonomyLoadedRef = useRef(false);
 
   // --- SWITCH TO ENABLE/DISABLE SECTIONS INSIDE FULL TEST MODE ---
   const [fullHasSections, setFullHasSections] = useState(false); 
@@ -75,8 +92,6 @@ const AiTests = ({ onStartTest }) => {
   const [secMarks, setSecMarks] = useState('2.0');
   const [secNeg, setSecNeg] = useState('0.5');
   const [secType, setSecType] = useState('Objective');
-  const [secDifficulty, setSecDifficulty] = useState('Medium');
-  const [secLanguage, setSecLanguage] = useState('English');
   const [hasSectionalTiming, setHasSectionalTiming] = useState(true);
 
   // --- TOPIC TEST FLOW: DIRECT CONFIG STATES ---
@@ -174,7 +189,7 @@ const AiTests = ({ onStartTest }) => {
   };
 
   // 🆕 Ask the server whether the whole paper is affordable before building
-  // any of it. build-test also gates each batch, but a long paper would then
+  // any of it. get-questions also gates each batch, but a long paper would then
   // fail partway through — this makes it all-or-nothing, and tells the
   // student up front. Returns true if generation should proceed.
   const ensureEnoughCredits = async (objectiveCount, subjectiveCount) => {
@@ -184,7 +199,7 @@ const AiTests = ({ onStartTest }) => {
         body: JSON.stringify({ objectiveCount, subjectiveCount })
       });
       const data = await res.json();
-      if (!data.success) return true; // check itself failed — let build-test be the gate
+      if (!data.success) return true; // check itself failed — let get-questions be the gate
 
       if (!data.sufficient) {
         updateCredits({ aiLabsCredits: data.available });
@@ -198,7 +213,7 @@ const AiTests = ({ onStartTest }) => {
       return true;
     } catch (err) {
       console.warn("Credit pre-check failed (non-blocking):", err);
-      return true; // build-test still enforces server-side
+      return true; // get-questions still enforces server-side
     }
   };
 
@@ -238,6 +253,30 @@ const AiTests = ({ onStartTest }) => {
     }, 1000);
     return () => clearInterval(intervalInstance);
   }, [cooldown]);
+
+  // Subject list for the Topic Wise subject dropdown and the off-syllabus
+  // subject pickers. Loaded once, the first time either form opens; a failed
+  // load is retried the next time one opens.
+  useEffect(() => {
+    if (view !== 'config-topic' && view !== 'config-full') return;
+    if (poolTaxonomyLoadedRef.current) return;
+    poolTaxonomyLoadedRef.current = true;
+    authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/taxonomy`)
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.success && Array.isArray(data.subjects)) {
+          setPoolSubjects(data.subjects.map(s => s.subject).filter(Boolean));
+          setPoolSubjectsError('');
+        } else {
+          poolTaxonomyLoadedRef.current = false;
+          setPoolSubjectsError((data && data.error) || 'Could not load the subject list.');
+        }
+      })
+      .catch(() => {
+        poolTaxonomyLoadedRef.current = false;
+        setPoolSubjectsError('Could not load the subject list.');
+      });
+  }, [view]);
 
   // Reads a backend JSON response. Never executes response text. Valid JSON
   // can fail the backslash cleanup (e.g. LaTeX like "\\alpha"), so it retries
@@ -319,65 +358,82 @@ const AiTests = ({ onStartTest }) => {
     return { questions: collected, notAvailable: false };
   };
 
-  // ======================================================================
-  // ⚡ HARDENED BATCHING ENGINE WITH DYNAMIC PARSER EXTRACTIONS
-  // ======================================================================
-  const fetchInBatches = async (exam, topic, targetCount, type, difficulty, language, marks, neg, subject = '') => {
-    let remaining = targetCount;
-    let masterQuestionsArray = [];
-    
-    while (remaining > 0) {
-      const currentBatchSize = Math.min(15, remaining); 
-      const startIndex = masterQuestionsArray.length + 1;
-      const endIndex = startIndex + currentBatchSize - 1;
-      
-      setLoadingMessage(`Generating Questions ${startIndex} to ${endIndex}... Please wait`);
-      
-      // 🚨 excludeIds: question_pool row IDs already served in EARLIER
-      // batches of this same generation run. Without this, build-test's
-      // pool-selection step has no way to know these rows were just handed
-      // out seconds ago (no ledger entry exists yet since the student
-      // hasn't attempted them) — it would re-select the same rows every
-      // batch instead of generating new ones, so the DB (and the test)
-      // gets stuck at the first 15 questions repeated over and over.
-      const excludeIds = masterQuestionsArray.map(q => q.id).filter(Boolean);
+  // Where practice questions come from, as get-questions fields: the chapters
+  // of a match-topic option, or a topic outside our syllabus list.
+  const practiceTarget = (option) => (
+    option && option.kind === 'offSyllabus'
+      ? { offSyllabus: { subject: option.subject, text: option.text } }
+      : { subtopicIds: (option && option.subtopicIds) || [] }
+  );
 
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/build-test`, {
+  // ======================================================================
+  // 🧭 TOPIC WISE / CUSTOMIZED TEST: practice questions from the new engine
+  // POST /api/pool/get-questions { source: 'practice', subtopicIds | offSyllabus, examPatternId? }
+  // The exam (if one was picked from our list) decides the syllabus level on
+  // the backend; the frontend never sends a level.
+  // Up to 25 per call. servedIds can be shared across a whole paper so
+  // sections never repeat each other's questions.
+  // progressLabel: shown before the question range in the loading message.
+  // ======================================================================
+  const fetchPracticeQuestions = async ({ subtopicIds, offSyllabus, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [] }) => {
+    const target = parseInt(count);
+    const collected = [];
+    let calls = 0;
+    const maxCalls = Math.ceil(target / 25) + 2; // a little room if a batch comes back short
+
+    while (collected.length < target && calls < maxCalls) {
+      calls += 1;
+      const batch = Math.min(25, target - collected.length);
+      const range = `${collected.length + 1}–${collected.length + batch}`;
+      setLoadingMessage(progressLabel
+        ? `${progressLabel}: questions ${range}... Please wait`
+        : `Generating Questions ${range}... Please wait`);
+
+      const body = {
+        source: 'practice',
+        ...(offSyllabus ? { offSyllabus } : { subtopicIds }),
+        count: batch,
+        type,
+        origin: 'ailabs',
+        excludeIds: servedIds.slice(-600)
+      };
+      if (examPatternId) body.examPatternId = examPatternId;
+
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
         method: 'POST',
-        body: JSON.stringify({ 
-          exam,
-          subject,
-          topic,
-          count: currentBatchSize,
-          type, 
-          difficulty,
-          language,
-          origin: 'ailabs',
-          excludeIds
-        })
+        body: JSON.stringify(body)
       });
-
       const data = await readJsonResponse(response);
-      
+
       if (data && data.insufficientCredits) {
         // The pre-check should normally catch this before any batch runs;
         // reaching it here means the balance changed mid-generation.
         updateCredits({ aiLabsCredits: data.available ?? 0 });
         throw new Error("You do not have enough question credits in AI Labs for this test.");
       }
-      if (!data || !data.success) throw new Error((data && data.error) || `Batch stream failed at query slot index: ${startIndex}`);
-      if (!data.questions || !Array.isArray(data.questions)) {
-        throw new Error("Backend response mismatch: 'questions' data array package is missing.");
-      }
+      if (data && data.upstreamBusy) throw new Error(data.error || "The question service is busy. Please try again in a minute.");
+      if (!data || !data.success) throw new Error((data && data.error) || "Could not get questions for this topic.");
+      const got = Array.isArray(data.questions) ? data.questions : [];
+      if (got.length === 0) break;
 
-      const processedBatch = data.questions.map((q) => {
-        // 🎯 'id' here is now the REAL question_pool UUID (not a local index) —
-        // needed later so TestPortal can log attempts back to the shared ledger.
-        // 🔒 Secure Test Delivery: 'correct'/'explanation' are genuinely
-        // unknown here — the backend never sends them at generation time.
-        // They only get filled in by TestPortal after grading.
-        if (type === 'Objective') {
-          return {
+      for (const q of got) {
+        servedIds.push(q.id);
+        // 🔒 Secure Test Delivery: 'correct'/'explanation' are unknown here —
+        // the backend never sends them at generation time; TestPortal fills
+        // them in after grading.
+        if ((q.type || type) === 'Subjective') {
+          collected.push({
+            id: q.id,
+            type: 'Subjective',
+            question: q.question,
+            marks: `+${parseFloat(marks || 10.0).toFixed(1)}`,
+            neg: "0",
+            explanation: q.explanation || "Model marking structure synced.",
+            subject: q.subject || null,
+            topic: q.topic || null
+          });
+        } else {
+          collected.push({
             id: q.id,
             type: 'Objective',
             question: q.question,
@@ -385,40 +441,33 @@ const AiTests = ({ onStartTest }) => {
             correct: null,
             marks: `+${parseFloat(marks || 2.0).toFixed(1)}`,
             neg: `-${parseFloat(neg || 0.5).toFixed(2)}`,
-            explanation: null
-          };
-        } else {
-          return {
-            id: q.id,
-            type: 'Subjective',
-            question: q.question,
-            marks: `+${parseFloat(marks || 10.0).toFixed(1)}`,
-            neg: "0",
-            explanation: q.explanation || "Model marking structure synced."
-          };
+            explanation: null,
+            subject: q.subject || null,
+            topic: q.topic || null
+          });
         }
-      });
-      masterQuestionsArray = [...masterQuestionsArray, ...processedBatch];
-      remaining -= currentBatchSize;
+      }
     }
-    
-    return masterQuestionsArray;
+
+    if (collected.length === 0) throw new Error("No questions could be found for this topic. Please try a different topic.");
+    return collected;
   };
 
   const openFullConfirm = () => {
     if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
     if (fullHasSections) {
       if (aiSections.length === 0) { alert("Please add at least one section to build the test blueprint."); return; }
+      if (aiSections.some(sec => !sec.topicOption)) { alert("Every section needs a subject or topic. Please edit the sections that are missing one."); return; }
     } else {
+      if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); return; }
       if (!fullQCount || !fullDuration) { alert("Please enter the question count and duration."); return; }
     }
     setView('confirm-full');
   };
 
   const openTopicConfirm = () => {
-    if (!targetExam.trim()) { alert("Target exam name is mandatory."); return; }
-    if (!topicSubjectSection.trim()) { alert("Subject / Section is mandatory."); return; }
-    if (!topicName.trim()) { alert("Please enter a topic name to continue."); return; }
+    if (!topicExam || !topicExam.displayName.trim()) { alert("Target exam name is mandatory."); return; }
+    if (!topicOption) { alert("Please enter a topic and pick it from the list (press Check) to continue."); return; }
     if (!topicQCount || !globalTime) { alert("Please enter the question count and duration."); return; }
     setView('confirm-topic');
   };
@@ -428,8 +477,9 @@ const AiTests = ({ onStartTest }) => {
     // Standard Mock Test passes its own blueprint, so it never touches the Customized Test form.
     const bp = blueprint && blueprint.isStandardMock ? blueprint : null;
     const title = bp ? bp.title : testTitle;
-    // Standard Mock has no difficulty: the level comes from the exam's syllabus.
-    const difficulty = bp ? null : fullDifficulty;
+    // No difficulty on either path: the level comes from the exam's syllabus
+    // (Customized Test: the optional exam picked in ExamPicker).
+    const examPatternId = bp ? null : (fullExam && fullExam.id) || null;
     const hasSections = bp ? true : fullHasSections;
     const sections = bp ? bp.sections : aiSections;
     const sectionalTiming = bp ? bp.hasSectionalTiming : hasSectionalTiming;
@@ -453,7 +503,7 @@ const AiTests = ({ onStartTest }) => {
       const generatedTestId = "AI-FULL-" + Date.now();
       let finalStructure = {
         id: generatedTestId,
-        title: bp ? `${titleLabel}: ${title}` : `${titleLabel}: ${title} [${difficulty}]`,
+        title: `${titleLabel}: ${title}`,
       };
 
       // 💳 Price the whole paper up front — Subjective questions cost double,
@@ -481,8 +531,9 @@ const AiTests = ({ onStartTest }) => {
         
         const compiledSections = [];
         const skippedSections = [];  // Standard Mock: sections we can't practise yet (typing, physical...)
-        const shortSections = [];    // Standard Mock: sections that came back with fewer questions
+        const shortSections = [];    // sections that came back with fewer questions
         const mockServedIds = [];    // Standard Mock: every id served so far in this paper
+        const practiceServedIds = []; // Customized Test: every id served so far in this paper
 
         for (const [secIdx, sec] of sections.entries()) {
           // Standard Mock sections go to the new engine with just the exam
@@ -500,28 +551,23 @@ const AiTests = ({ onStartTest }) => {
             continue;
           }
 
-          // Customized Test sections keep the original arguments unchanged.
-          const sectionalQuestions = await fetchInBatches(
-            title, 
-            sec.name, 
-            parseInt(sec.qCount), 
-            sec.type, 
-            sec.difficulty, 
-            sec.language, 
-            sec.marks, 
-            sec.neg,
-            sec.name // 🐛 FIX: backend's /api/pool/build-test requires `subject`
-                     // and rejects the request with "Subject/Section missing"
-                     // when it's blank. This call never passed the 10th
-                     // (subject) argument, so it always fell through to the
-                     // fetchInBatches default of '' — silently failing the
-                     // whole Multi-Section generation. The section name is
-                     // the closest equivalent to a subject here.
-          );
+          // Customized Test sections: practice questions for the section's
+          // chosen subject / topic (the section name is only its heading).
+          if (!sec.topicOption) throw new Error(`Section "${sec.name}" has no subject or topic. Please edit it and pick one.`);
+          const sectionalQuestions = await fetchPracticeQuestions({
+            ...practiceTarget(sec.topicOption),
+            examPatternId,
+            count: parseInt(sec.qCount),
+            type: sec.type,
+            marks: sec.marks,
+            neg: sec.neg,
+            progressLabel: `Section ${secIdx + 1} of ${sections.length} · ${sec.name}`,
+            servedIds: practiceServedIds
+          });
+          if (sectionalQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${sectionalQuestions.length} of ${parseInt(sec.qCount)})`);
           compiledSections.push({
             name: sec.name,
             time: parseInt(sec.time),
-            language: sec.language,
             questions: sectionalQuestions
           });
         }
@@ -536,7 +582,7 @@ const AiTests = ({ onStartTest }) => {
         finalStructure.questions = compiledSections.reduce((acc, s) => acc + s.questions.length, 0);
         finalStructure.hasSectionalTiming = sectionalTiming;
         finalStructure.sections = compiledSections;
-        finalStructure.mode = bp ? 'Standard Mock (exam pattern)' : `Mixed / Sectional (${difficulty})`;
+        finalStructure.mode = bp ? 'Standard Mock (exam pattern)' : 'Mixed / Sectional';
 
         if (skippedSections.length || shortSections.length) {
           const notes = [];
@@ -561,27 +607,25 @@ const AiTests = ({ onStartTest }) => {
         }
         if (targetQCount > 100) { alert("Maximum limit is 100 questions for a single paper flat configuration."); setLoading(false); processingRef.current = false; return; }
         
-        const flatPaperQuestionsList = await fetchInBatches(
-          title,
-          title,
-          targetQCount,
-          fullType,
-          difficulty,
-          fullLanguage,
-          fullMarks,
-          fullNeg,
-          title // 🐛 FIX: same missing-subject bug as the sectional path above —
-                    // this call never passed the 10th (subject) argument either,
-                    // so build-test always rejected it with "Subject/Section
-                    // missing". A flat paper has no section name, so the exam
-                    // title itself is the closest stand-in for a subject.
-        );
+        if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); setLoading(false); processingRef.current = false; return; }
+
+        const flatPaperQuestionsList = await fetchPracticeQuestions({
+          ...practiceTarget(fullTopicOption),
+          examPatternId,
+          count: targetQCount,
+          type: fullType,
+          marks: fullMarks,
+          neg: fullNeg
+        });
+        if (flatPaperQuestionsList.length < targetQCount) {
+          alert(`Only ${flatPaperQuestionsList.length} of ${targetQCount} questions were available for "${fullTopicOption.label}".\n\nYou are only charged for the questions in your test.`);
+        }
 
         finalStructure.time = parseInt(fullDuration);
         finalStructure.questions = flatPaperQuestionsList.length;
         finalStructure.hasSectionalTiming = false;
         finalStructure.questions_list = flatPaperQuestionsList;
-        finalStructure.mode = `${fullType} (${difficulty}) - ${fullLanguage}`;
+        finalStructure.mode = `${fullType} - Custom paper`;
       }
 
       setAiTestDetails(finalStructure);
@@ -617,9 +661,8 @@ const AiTests = ({ onStartTest }) => {
 
   const handleGenerateTopicTest = async () => {
     if (processingRef.current) return;
-    if (!targetExam.trim()) { alert("Target exam name is mandatory."); return; }
-    if (!topicSubjectSection.trim()) { alert("Subject / Section is mandatory."); return; }
-    if (!topicName.trim()) { alert("Please enter a topic name to continue."); return; }
+    if (!topicExam || !topicExam.displayName.trim()) { alert("Target exam name is mandatory."); return; }
+    if (!topicOption) { alert("Please enter a topic and pick it from the list (press Check) to continue."); return; }
     if (!topicQCount || !globalTime) { alert("Please enter the question count and duration."); return; }
     
     const targetQCount = parseInt(topicQCount);
@@ -658,28 +701,27 @@ const AiTests = ({ onStartTest }) => {
         setLoading(false); processingRef.current = false; return;
       }
 
-      const topicQuestionsList = await fetchInBatches(
-        targetExam,
-        topicName,
-        targetQCount,
-        topicType,
-        topicDifficulty,
-        topicLanguage,
-        topicMarks,
-        topicNeg,
-        topicSubjectSection
-      );
+      const topicQuestionsList = await fetchPracticeQuestions({
+        ...practiceTarget(topicOption),
+        examPatternId: topicExam.id || null, // only an exam picked from our list has an id
+        count: targetQCount,
+        type: topicType,
+        marks: topicMarks,
+        neg: topicNeg
+      });
+      if (topicQuestionsList.length < targetQCount) {
+        alert(`Only ${topicQuestionsList.length} of ${targetQCount} questions were available for "${topicOption.label}".\n\nYou are only charged for the questions in your test.`);
+      }
 
       const generatedTestId = "AI-TOPIC-" + Date.now();
-      const displayTopicLabel = topicName.trim() ? `${topicSubjectSection}: ${topicName}` : topicSubjectSection;
       const topicStructure = {
         id: generatedTestId,
-        title: `AI Drill: ${displayTopicLabel} (${targetExam})`,
+        title: `AI Drill: ${topicOption.label} (${topicExam.displayName.trim()})`,
         time: targetDuration,
         questions: topicQuestionsList.length,
         hasSectionalTiming: false,
         questions_list: topicQuestionsList,
-        mode: `${topicType} - ${topicDifficulty} (${topicLanguage})`
+        mode: `${topicType} - Topic practice`
       };
 
       setAiTestDetails(topicStructure);
@@ -712,6 +754,10 @@ const AiTests = ({ onStartTest }) => {
       alert("Please fill out section name, duration, and question count.");
       return;
     }
+    if (!secTopicOption) {
+      alert("Please enter the section's subject or topic and pick it from the list (press Check).");
+      return;
+    }
     const parsedSecTime = parseInt(secTime);
     const parsedSecQCount = parseInt(secQCount);
     if (!Number.isFinite(parsedSecTime) || parsedSecTime <= 0) {
@@ -738,8 +784,7 @@ const AiTests = ({ onStartTest }) => {
       marks: secMarks,
       neg: secType === 'Subjective' ? '0' : secNeg,
       type: secType,
-      difficulty: secDifficulty,
-      language: secLanguage
+      topicOption: secTopicOption
     };
 
     if (editingSecIdx !== null) {
@@ -754,6 +799,8 @@ const AiTests = ({ onStartTest }) => {
     setSecName('');
     setSecTime('');
     setSecQCount('');
+    setSecTopicOption(null);
+    setSecFormKey(k => k + 1);
   };
 
   // ======================================================================
@@ -1427,26 +1474,13 @@ const AiTests = ({ onStartTest }) => {
               <label style={labelStyle}>Exam / Paper Reference Title</label>
               <input style={inputStyle} placeholder="e.g. UPSC Prelims Mock" value={testTitle} onChange={e => setTestTitle(e.target.value)} />
             </div>
-            <div style={flexRow} className="ai-flex-row">
-              <div style={{ flex: 0.8 }}>
-                <label style={labelStyle}>Difficulty Level</label>
-                <select style={{ ...inputStyle, padding: '11px' }} value={fullDifficulty} onChange={e => setFullDifficulty(e.target.value)}>
-                  <option value="Easy">Easy</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Tough">Tough</option>
-                </select>
-              </div>
-              {!fullHasSections && (
-                <div style={{ flex: 0.8 }}>
-                  <label style={labelStyle}>Paper Language</label>
-                  <select style={{ ...inputStyle, padding: '11px' }} value={fullLanguage} onChange={e => setFullLanguage(e.target.value)}>
-                    <option value="English">English</option>
-                    <option value="Hindi">Hindi</option>
-                  </select>
-                </div>
-              )}
-            </div>
-                       
+            <ExamPicker
+              label="Exam you're preparing for (optional)"
+              value={fullExam}
+              onChange={setFullExam}
+            />
+            <LanguageNote />
+
             <div style={{ marginBottom: '20px' }}>
               <label style={labelStyle}>Paper Architecture Structure</label>
               <div style={modeToggleRow}>
@@ -1468,7 +1502,7 @@ const AiTests = ({ onStartTest }) => {
                       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#0f172a' }}>{sec.name}</div>
-                          <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: '600', marginTop: '2px' }}>{sec.type} · {sec.difficulty} · {sec.language}</div>
+                          <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: '600', marginTop: '2px' }}>{sec.type} · {sec.topicOption ? sec.topicOption.label : 'No subject / topic'}</div>
                         </div>
                         <div style={{ display: 'flex', gap: '5px', flexShrink: 0 }}>
                           <button 
@@ -1481,9 +1515,9 @@ const AiTests = ({ onStartTest }) => {
                               setSecMarks(sec.marks);
                               setSecNeg(sec.neg);
                               setSecType(sec.type);
-                              setSecDifficulty(sec.difficulty);
-                              setSecLanguage(sec.language);
-                            }} 
+                              setSecTopicOption(sec.topicOption || null);
+                              setSecFormKey(k => k + 1);
+                            }}
                             style={{ ...miniSectionActionControlBtn, padding: '5px 8px', fontSize: '0.75rem' }}
                             title="Edit"
                           >
@@ -1514,6 +1548,14 @@ const AiTests = ({ onStartTest }) => {
             {!fullHasSections ? (
               <div style={nestedBox}>
                 <h4 style={{ margin: '0 0 15px 0', color: '#1e293b', fontWeight: '800' }}>Configure Full Paper Metrics</h4>
+                <label style={miniLabel}>Subject or topic <span style={mandatoryStar}>*</span></label>
+                <TopicMatcher
+                  value={fullTopicOption}
+                  onChange={setFullTopicOption}
+                  allowOffSyllabus
+                  subjectList={poolSubjects}
+                  placeholder="e.g. Polity, Percentage, Modern History"
+                />
                 <div style={flexRow} className="ai-flex-row">
                   <div style={{ flex: 1 }}><label style={miniLabel}>Total Questions (Max 100)</label><input style={inputStyle} type="number" min="1" placeholder="e.g. 100" value={fullQCount} onChange={e => setFullQCount(e.target.value)} /></div>
                   <div style={{ flex: 1 }}><label style={miniLabel}>Total Duration (Mins)</label><input style={inputStyle} type="number" min="1" placeholder="e.g. 120" value={fullDuration} onChange={e => setFullDuration(e.target.value)} /></div>
@@ -1539,6 +1581,15 @@ const AiTests = ({ onStartTest }) => {
                   <label style={miniLabel}>Section Name</label>
                   <input style={inputStyle} placeholder="e.g. History & Culture" value={secName} onChange={e => setSecName(e.target.value)} />
                 </div>
+                <label style={miniLabel}>Subject or topic <span style={mandatoryStar}>*</span></label>
+                <TopicMatcher
+                  key={secFormKey}
+                  value={secTopicOption}
+                  onChange={setSecTopicOption}
+                  allowOffSyllabus
+                  subjectList={poolSubjects}
+                  placeholder="e.g. Ancient History, Algebra, Grammar"
+                />
                 <div style={flexRow} className="ai-flex-row">
                   <div style={{ flex: 0.6 }}><label style={miniLabel}>Duration (Mins)</label><input style={inputStyle} type="number" min="1" placeholder="20" value={secTime} onChange={e => setSecTime(e.target.value)} /></div>
                   <div style={{ flex: 0.6 }}><label style={miniLabel}>Questions (Max 50)</label><input style={inputStyle} type="number" min="1" placeholder="50" value={secQCount} onChange={e => setSecQCount(e.target.value)} /></div>
@@ -1548,19 +1599,6 @@ const AiTests = ({ onStartTest }) => {
                     <select style={{ ...inputStyle, padding: '11px' }} value={secType} onChange={e => setSecType(e.target.value)}>
                       <option value="Objective">Objective (MCQ)</option>
                       <option value="Subjective">Subjective (Theory)</option>
-                    </select>
-                  </div>
-                  <div style={{ flex: 1 }}><label style={miniLabel}>Difficulty</label>
-                    <select style={{ ...inputStyle, padding: '11px' }} value={secDifficulty} onChange={e => setSecDifficulty(e.target.value)}>
-                      <option value="Easy">Easy</option>
-                      <option value="Medium">Medium</option>
-                      <option value="Tough">Tough</option>
-                    </select>
-                  </div>
-                  <div style={{ flex: 1 }}><label style={miniLabel}>Section Language</label>
-                    <select style={{ ...inputStyle, padding: '11px' }} value={secLanguage} onChange={e => setSecLanguage(e.target.value)}>
-                      <option value="English">English</option>
-                      <option value="Hindi">Hindi</option>
                     </select>
                   </div>
                 </div>
@@ -1576,7 +1614,7 @@ const AiTests = ({ onStartTest }) => {
                   {editingSecIdx !== null && (
                     <button 
                       type="button" 
-                      onClick={() => { setEditingSecIdx(null); setSecName(''); setSecTime(''); setSecQCount(''); }} 
+                      onClick={() => { setEditingSecIdx(null); setSecName(''); setSecTime(''); setSecQCount(''); setSecTopicOption(null); setSecFormKey(k => k + 1); }}
                       style={{ ...cancelBtn, padding: '10px', fontSize: '0.85rem' }}
                     >
                       Cancel Edit
@@ -1623,14 +1661,40 @@ const AiTests = ({ onStartTest }) => {
             <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Targeted Topic Drill</h2>
             <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Specify single concepts and set direct evaluation criteria.</p>
                        
-            <div style={flexRow} className="ai-flex-row">
-              <div style={{ flex: 1 }}><label style={labelStyle}>Target Exam / Class <span style={mandatoryStar}>*</span></label><input style={inputStyle} placeholder="e.g. UPSC Prelims" value={targetExam} onChange={e => setTargetExam(e.target.value)} /></div>
-              <div style={{ flex: 1 }}><label style={labelStyle}>Subject / Section <span style={mandatoryStar}>*</span></label><input style={inputStyle} placeholder="e.g. Maths, English, GK" value={topicSubjectSection} onChange={e => setTopicSubjectSection(e.target.value)} /></div>
+            <ExamPicker
+              required
+              label="Target Exam / Class"
+              value={topicExam}
+              onChange={setTopicExam}
+            />
+
+            <div>
+              <label style={labelStyle}>Subject</label>
+              <select
+                style={{ ...inputStyle, padding: '11px' }}
+                value={topicSubject}
+                onChange={e => {
+                  const next = e.target.value;
+                  setTopicSubject(next);
+                  // A topic chosen under another subject no longer fits: choose again.
+                  if (topicOption && next && topicOption.subject !== next) setTopicOption(null);
+                }}
+              >
+                <option value="">Any subject</option>
+                {poolSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              {poolSubjectsError && <p style={{ ...qsErrorText, marginTop: '-6px' }}>{poolSubjectsError}</p>}
             </div>
 
             <div>
-              <label style={labelStyle}>Topic Name <span style={mandatoryStar}>*</span></label>
-              <input style={inputStyle} placeholder="e.g. Geography" value={topicName} onChange={e => setTopicName(e.target.value)} />
+              <label style={labelStyle}>Topic <span style={mandatoryStar}>*</span></label>
+              <TopicMatcher
+                subjects={topicSubject ? [topicSubject] : undefined}
+                value={topicOption}
+                onChange={setTopicOption}
+                allowOffSyllabus
+                subjectList={poolSubjects}
+              />
             </div>
                        
             <div style={flexRow} className="ai-flex-row">
@@ -1648,24 +1712,10 @@ const AiTests = ({ onStartTest }) => {
             {topicType === 'Subjective' && <SubjectiveCostNote />}
                        
             <div style={flexRow} className="ai-flex-row">
-              <div style={{ flex: 1 }}><label style={labelStyle}>Difficulty Level <span style={mandatoryStar}>*</span></label>
-                <select style={{ ...inputStyle, padding: '11px' }} value={topicDifficulty} onChange={e => setTopicDifficulty(e.target.value)}>
-                  <option value="Easy">Easy</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Tough">Tough</option>
-                </select>
-              </div>
-              <div style={{ flex: 1 }}><label style={labelStyle}>Language <span style={mandatoryStar}>*</span></label>
-                <select style={{ ...inputStyle, padding: '11px' }} value={topicLanguage} onChange={e => setTopicLanguage(e.target.value)}>
-                  <option value="English">English</option>
-                  <option value="Hindi">Hindi</option>
-                </select>
-              </div>
-            </div>
-            <div style={flexRow} className="ai-flex-row">
               <div style={{ flex: 1 }}><label style={labelStyle}>Positive Marks <span style={mandatoryStar}>*</span></label><input style={inputStyle} type="number" step="0.5" min="0" value={topicMarks} onChange={e => setTopicMarks(e.target.value)} /></div>
               <div style={{ flex: 1 }}><label style={{ ...labelStyle, ...(topicType === 'Subjective' ? dimmedLabel : {}) }}>Negative Penalty <span style={mandatoryStar}>*</span></label><input style={{ ...inputStyle, ...(topicType === 'Subjective' ? dimmedInput : {}) }} type="number" step="0.01" min="0" value={topicNeg} onChange={e => setTopicNeg(e.target.value)} disabled={topicType === 'Subjective'} /></div>
             </div>
+            <LanguageNote />
             <div style={{ display: 'flex', gap: '12px', borderTop: '1px solid #e2e8f0', paddingTop: '20px', marginTop: '10px' }}>
               <button onClick={() => setView('selection')} style={cancelBtn}>Back</button>
                            
@@ -1693,13 +1743,13 @@ const AiTests = ({ onStartTest }) => {
             <p style={{ color: '#64748b', marginBottom: '20px', fontSize: '0.9rem', fontWeight: '500' }}>Double-check everything below before we generate the questions.</p>
 
             <ConfirmRow label="Test Title" value={testTitle || '—'} />
+            <ConfirmRow label="Exam" value={fullExam ? `${fullExam.displayName}${fullExam.id ? '' : ' (standard level)'}` : 'Not set (standard level)'} />
             <ConfirmRow label="Structure" value={fullHasSections ? 'Multi-Section Paper' : 'Single Flat Paper'} />
 
             {!fullHasSections && (
               <>
+                <ConfirmRow label="Subject / Topic" value={fullTopicOption ? fullTopicOption.label : '—'} />
                 <ConfirmRow label="Question Type" value={fullType} />
-                <ConfirmRow label="Difficulty" value={fullDifficulty} />
-                <ConfirmRow label="Language" value={fullLanguage} />
                 <ConfirmRow label="Question Count" value={fullQCount || '—'} />
                 <ConfirmRow label="Duration" value={fullDuration ? `${fullDuration} mins` : '—'} />
                 <ConfirmRow label="Correct Mark" value={`+${fullMarks}`} />
@@ -1717,9 +1767,8 @@ const AiTests = ({ onStartTest }) => {
                       <div style={{ fontWeight: '900', color: '#0f172a', marginBottom: '6px', fontSize: '0.95rem' }}>{idx + 1}. {sec.name}</div>
                       <ConfirmRow label="Duration" value={`${sec.time} mins`} />
                       <ConfirmRow label="Questions" value={sec.qCount} />
+                      <ConfirmRow label="Subject / Topic" value={sec.topicOption ? sec.topicOption.label : '—'} />
                       <ConfirmRow label="Type" value={sec.type} />
-                      <ConfirmRow label="Difficulty" value={sec.difficulty} />
-                      <ConfirmRow label="Language" value={sec.language} />
                       <ConfirmRow label="Marks (+/-)" value={`+${sec.marks} / -${sec.neg}`} />
                     </div>
                   ))}
@@ -1746,14 +1795,12 @@ const AiTests = ({ onStartTest }) => {
             <h2 style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Confirm Your Drill</h2>
             <p style={{ color: '#64748b', marginBottom: '20px', fontSize: '0.9rem', fontWeight: '500' }}>Double-check everything below before we generate the questions.</p>
 
-            <ConfirmRow label="Target Exam" value={targetExam || '—'} />
-            <ConfirmRow label="Subject / Section" value={topicSubjectSection || '—'} />
-            <ConfirmRow label="Topic" value={topicName.trim() ? topicName : 'General'} />
+            <ConfirmRow label="Target Exam" value={topicExam ? `${topicExam.displayName}${topicExam.id ? '' : ' (standard level)'}` : '—'} />
+            <ConfirmRow label="Subject" value={topicOption && topicOption.subject ? topicOption.subject : (topicSubject || 'Any subject')} />
+            <ConfirmRow label="Topic" value={topicOption ? topicOption.label : '—'} />
             <ConfirmRow label="Question Count" value={topicQCount || '—'} />
             <ConfirmRow label="Duration" value={globalTime ? `${globalTime} mins` : '—'} />
             <ConfirmRow label="Format Type" value={topicType} />
-            <ConfirmRow label="Difficulty" value={topicDifficulty} />
-            <ConfirmRow label="Language" value={topicLanguage} />
             <ConfirmRow label="Positive Marks" value={`+${topicMarks}`} />
             <ConfirmRow label="Negative Penalty" value={topicType === 'Subjective' ? 'N/A' : `-${topicNeg}`} />
 
