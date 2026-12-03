@@ -5,6 +5,8 @@ import { authFetch } from '../utils/apiClient';
 import LatexText from '../components/LatexText'; // 👈 YEH IMPORT GAYAB THA BHAI, AB FIXED HAI!
 import { useUserData } from '../context/UserDataContext';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
+import ExamPicker from '../components/ExamPicker';
+import TopicMatcher from '../components/TopicMatcher';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
@@ -31,10 +33,6 @@ const FieldIcon = ({ name }) => {
       return <svg {...common}><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>;
     case 'topic':
       return <svg {...common}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.2" fill={ACCENT} /></svg>;
-    case 'difficulty':
-      return <svg {...common}><path d="M4 20V12" /><path d="M12 20V6" /><path d="M20 20V9" /></svg>;
-    case 'language':
-      return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" /></svg>;
     default:
       return null;
   }
@@ -56,12 +54,29 @@ const ChecklistItem = ({ color = '#10b981', children }) => (
 
 const BrainFeed = () => {
   const navigate = useNavigate();
-  // --- CONFIGURATION FORM STATES ---
+  // --- CONFIGURATION FORM STATES (new question engine) ---
+  // Exam from ExamPicker ({ id, displayName } | null; id is null for a typed
+  // exam that is not in our list). Topic from TopicMatcher (a match-topic
+  // option or an off-syllabus { kind: 'offSyllabus', subject, text }).
+  const [examPick, setExamPick] = useState(null);
+  const [topicSubject, setTopicSubject] = useState(''); // '' = any subject
+  const [topicOption, setTopicOption] = useState(null);
+  // Subjects from GET /api/pool/taxonomy (loaded once, when the form opens).
+  const [poolSubjects, setPoolSubjects] = useState([]);
+  const [poolSubjectsError, setPoolSubjectsError] = useState('');
+  const poolTaxonomyLoadedRef = useRef(false);
+
+  // --- SESSION LABELS: the three strings the brainfeed endpoints receive
+  // (the history list and resume prompt show them). Set when a fresh
+  // session's questions arrive, or when a saved session is restored. ---
   const [exam, setExam] = useState('');
   const [subjectSection, setSubjectSection] = useState('');
   const [subject, setSubject] = useState('');
-  const [difficulty, setDifficulty] = useState('Medium');
-  const [language, setLanguage] = useState('English');
+  // The exam pick and topic option the running session was built from, so
+  // Load More asks for the same topic whatever the form shows now.
+  // topicOption is null for a session saved before the new question engine
+  // (Load More is then unavailable for it).
+  const [sessionTarget, setSessionTarget] = useState(null);
 
   // --- CORE ENGINE STATES ---
   const [questions, setQuestions] = useState([]);
@@ -355,8 +370,7 @@ const BrainFeed = () => {
     setExam(saved.exam || '');
     setSubjectSection(saved.subjectSection || '');
     setSubject(saved.subject || '');
-    setDifficulty(saved.difficulty || 'Medium');
-    setLanguage(saved.language || 'English');
+    setSessionTarget({ examPick: saved.examPick || null, topicOption: saved.topicOption || null });
     // 🆕 Restore the same sessionUUID this saved session was using, so that
     // completing it now updates the same brainfeed_sessions row (and any
     // future deduct-credit calls, e.g. Load More, reference the same session)
@@ -474,13 +488,15 @@ const BrainFeed = () => {
     try {
       localStorage.setItem(BRAINFEED_SESSION_KEY, JSON.stringify({
         questions, selectedAnswers, answerResults, currentIdx,
-        exam, subjectSection, subject, difficulty, language,
+        exam, subjectSection, subject,
+        examPick: sessionTarget ? sessionTarget.examPick : null,
+        topicOption: sessionTarget ? sessionTarget.topicOption : null,
         sessionUUID: sessionUUIDRef.current
       }));
     } catch (e) {
       console.error("Failed to save BrainFeed session locally:", e);
     }
-  }, [questions, selectedAnswers, answerResults, currentIdx, isFeedActive, sessionMode]);
+  }, [questions, selectedAnswers, answerResults, currentIdx, isFeedActive, sessionMode, sessionTarget]);
 
   // --- 🏁 Fires the end-of-session summary — called either after the 7s grace period
   // on the last question, or the moment the person tries to interact with it again.
@@ -559,11 +575,29 @@ const BrainFeed = () => {
     }
   }, [sessionMode]);
 
-  const difficultyLevels = [
-    { label: 'Easy', value: 'Easy' },
-    { label: 'Medium', value: 'Medium' },
-    { label: 'Hard', value: 'Tough' }
-  ];
+  // Subject list for the subject dropdown and TopicMatcher's off-syllabus
+  // subject picker. Loaded once, the first time the form opens; a failed load
+  // is retried the next time it opens.
+  useEffect(() => {
+    if (landingView !== 'form') return;
+    if (poolTaxonomyLoadedRef.current) return;
+    poolTaxonomyLoadedRef.current = true;
+    authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/taxonomy`)
+      .then(res => res.json())
+      .then(data => {
+        if (data && data.success && Array.isArray(data.subjects)) {
+          setPoolSubjects(data.subjects.map(s => s.subject).filter(Boolean));
+          setPoolSubjectsError('');
+        } else {
+          poolTaxonomyLoadedRef.current = false;
+          setPoolSubjectsError((data && data.error) || 'Could not load the subject list.');
+        }
+      })
+      .catch(() => {
+        poolTaxonomyLoadedRef.current = false;
+        setPoolSubjectsError('Could not load the subject list.');
+      });
+  }, [landingView]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -596,18 +630,33 @@ const BrainFeed = () => {
   }, [isFeedActive, currentIdx, selectedAnswers, questions, showEndModal, showExitWarning, loading]);
 
   const fetchBrainFeedPacket = async (isLoadMore = false) => {
-    if (!exam.trim()) {
-       setCustomAlert({ show: true, title: 'Required Field', message: 'Please enter a Target Exam to continue.' });
-       return;
-     }
-    if (!subjectSection.trim()) {
-       setCustomAlert({ show: true, title: 'Required Field', message: 'Please enter a Subject / Section to continue.' });
-       return;
-     }
-    if (!subject.trim()) {
-       setCustomAlert({ show: true, title: 'Required Field', message: 'Please enter a Topic to continue.' });
-       return;
-     }
+    // Fresh session: built from the form. Load More: the running session's
+    // own exam/topic and labels, whatever the form shows now.
+    let target;
+    let labels;
+    if (isLoadMore) {
+      if (!sessionTarget || !sessionTarget.topicOption) {
+        setCustomAlert({ show: true, title: 'Load More Unavailable', message: 'Start a new session to load more questions on this topic.' });
+        return;
+      }
+      target = sessionTarget;
+      labels = { exam, subjectSection, subject };
+    } else {
+      if (!examPick || !examPick.displayName.trim()) {
+        setCustomAlert({ show: true, title: 'Required Field', message: 'Please enter a Target Exam to continue.' });
+        return;
+      }
+      if (!topicOption) {
+        setCustomAlert({ show: true, title: 'Required Field', message: 'Please enter a topic and pick it from the list (press Check) to continue.' });
+        return;
+      }
+      target = { examPick: { id: examPick.id, displayName: examPick.displayName.trim() }, topicOption };
+      labels = {
+        exam: examPick.displayName.trim(),
+        subjectSection: topicSubject || topicOption.subject || topicOption.detail || 'Mixed',
+        subject: topicOption.label
+      };
+    }
     if (cooldown > 0) {
        setCustomAlert({ show: true, title: 'Security Cooldown', message: `Please wait ${cooldown} seconds before making another request.` });
        return;
@@ -638,20 +687,26 @@ const BrainFeed = () => {
       // same logical session), but the credit is NOT deducted yet — see below.
       const activeSessionUUID = isLoadMore ? sessionUUIDRef.current : crypto.randomUUID();
 
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/build-test`, {
+      // POST /api/pool/get-questions — the chapters of the chosen topic option
+      // (or an off-syllabus topic); a picked exam sets the syllabus level on
+      // the backend. Load More excludes every question already in this session.
+      const { topicOption: targetOption, examPick: targetExam } = target;
+      const requestBody = {
+        source: 'practice',
+        ...(targetOption.kind === 'offSyllabus'
+          ? { offSyllabus: { subject: targetOption.subject, text: targetOption.text } }
+          : { subtopicIds: targetOption.subtopicIds || [] }),
+        count: 15,
+        type: 'Objective',
+        origin: 'brainfeed',
+        revealAnswers: true,
+        excludeIds: isLoadMore ? questions.map(q => q.id).slice(-600) : []
+      };
+      if (targetExam && targetExam.id) requestBody.examPatternId = targetExam.id;
+
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
         method: 'POST',
-        body: JSON.stringify({
-          exam: exam,
-          subject: subjectSection,
-          topic: subject,
-          count: 15,
-          type: 'Objective',
-          difficulty: difficulty,
-          language: language,
-          origin: 'brainfeed',
-          revealAnswers: true,
-          skipResurfacing: isLoadMore
-        })
+        body: JSON.stringify(requestBody)
       });
       const data = await response.json();
       if (data.success && data.questions && data.questions.length > 0) {
@@ -665,12 +720,16 @@ const BrainFeed = () => {
         if (!isLoadMore) {
           sessionUUIDRef.current = activeSessionUUID;
           setSessionUUID(activeSessionUUID);
+          setExam(labels.exam);
+          setSubjectSection(labels.subjectSection);
+          setSubject(labels.subject);
+          setSessionTarget(target);
         }
 
         try {
           const creditResponse = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/deduct-credit`, {
             method: 'POST',
-            body: JSON.stringify({ sessionUUID: activeSessionUUID, exam, subjectSection, subject })
+            body: JSON.stringify({ sessionUUID: activeSessionUUID, exam: labels.exam, subjectSection: labels.subjectSection, subject: labels.subject })
           });
           const creditData = await creditResponse.json();
           if (creditData.success && typeof creditData.updatedBrainfeedCredits === 'number') {
@@ -731,24 +790,30 @@ const BrainFeed = () => {
           title: 'No Sessions Left',
           message: data.error || "You're out of BrainFeed sessions. Add more to keep practising."
         });
-      } else if (data.upstreamBusy || response.status === 503) {
-        // Generator is overloaded upstream. Deliberately generic — the student
-        // doesn't need (or want) the underlying provider error, just what it
-        // means for them and what to do. No credit was spent either, since
+      } else if (data.upstreamBusy) {
+        // Question service is overloaded. No credit was spent, since
         // deduction only happens on success above.
         setCustomAlert({
           show: true,
           title: 'Server Is Busy',
-          message: 'A lot of people are using the app right now, so we could not prepare your questions. Please try again in a little while — you have not been charged for this attempt.'
+          message: data.error || 'A lot of people are using the app right now, so we could not prepare your questions. Please try again in a little while — you have not been charged for this attempt.'
         });
         setCooldown(30);
-      } else {
+      } else if (!data.success) {
         setCustomAlert({
           show: true,
-          title: 'Server Is Busy',
-          message: 'We could not prepare your questions right now. Please try again in a little while — you have not been charged for this attempt.'
+          title: 'Could Not Load Questions',
+          message: data.error || 'We could not prepare your questions right now. Please try again — you have not been charged for this attempt.'
         });
-        setCooldown(30);
+      } else {
+        // Success, but no questions left to serve for this topic.
+        setCustomAlert({
+          show: true,
+          title: 'No Questions Found',
+          message: isLoadMore
+            ? 'There are no more new questions on this topic right now. Start a new session to practise another topic.'
+            : 'We could not find questions for this topic right now. Please try another topic — you have not been charged for this attempt.'
+        });
       }
     } catch (error) {
       console.error("BrainFeed Network Sync Crash:", error);
@@ -1539,7 +1604,7 @@ const BrainFeed = () => {
           <div style={{
             ...formCard,
             padding: isMobile ? '18px' : '35px',
-            ...(isMobile ? { width: '100%', maxWidth: '100%', height: '100%', border: 'none', borderRadius: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', overflow: 'hidden' } : {})
+            ...(isMobile ? { width: '100%', maxWidth: '100%', height: '100%', border: 'none', borderRadius: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', overflowY: 'auto' } : {})
           }}>
           <button onClick={handleBackToChoice} style={{ ...backLinkStyle, marginBottom: '12px' }}>← Back</button>
           <h2 style={{ color: '#0f172a', marginBottom: '5px', fontWeight: '800', letterSpacing: '-0.5px', fontSize: isMobile ? '1.1rem' : '1.5rem', borderLeft: `3px solid ${ACCENT}`, paddingLeft: '12px' }}>Start a BrainFeed Session</h2>
@@ -1547,54 +1612,48 @@ const BrainFeed = () => {
             Fill in the details to start practicing.
           </p>
           
-          <div style={{ ...flexRow, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : flexRow.alignItems, gap: isMobile ? '0px' : '15px', marginBottom: isMobile ? '0' : flexRow.marginBottom }}>
-            <div style={{ flex: 1 }}>
-              <FieldLabel icon="exam">Target Exam <span style={mandatoryStar}>*</span></FieldLabel>
-              <input style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: isMobile ? '10px' : '15px' }} placeholder="e.g. UPSC, SSC, Banking" value={exam} onChange={e => setExam(e.target.value)} />
+          <div style={{ ...flexRow, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : 'flex-start', gap: isMobile ? '0px' : '15px', marginBottom: isMobile ? '0' : flexRow.marginBottom }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <ExamPicker
+                required
+                label={<span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><FieldIcon name="exam" />Target Exam</span>}
+                value={examPick}
+                onChange={setExamPick}
+              />
             </div>
-            <div style={{ flex: 1 }}>
-              <FieldLabel icon="subject">Subject / Section <span style={mandatoryStar}>*</span></FieldLabel>
-              <input style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: isMobile ? '10px' : '15px' }} placeholder="e.g. Maths, English, GK" value={subjectSection} onChange={e => setSubjectSection(e.target.value)} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <FieldLabel icon="subject">Subject / Section</FieldLabel>
+              <select
+                style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', padding: '11px', marginBottom: isMobile ? '10px' : '12px' }}
+                value={topicSubject}
+                onChange={e => {
+                  const next = e.target.value;
+                  setTopicSubject(next);
+                  // A topic chosen under another subject no longer fits: choose again.
+                  if (topicOption && next && topicOption.subject !== next) setTopicOption(null);
+                }}
+              >
+                <option value="">Any subject</option>
+                {poolSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              {poolSubjectsError && <p style={{ fontSize: '0.75rem', color: '#b91c1c', fontWeight: '600', margin: '-6px 0 10px 0', lineHeight: '1.4' }}>{poolSubjectsError}</p>}
             </div>
           </div>
 
           <div>
             <FieldLabel icon="topic">Topic <span style={mandatoryStar}>*</span></FieldLabel>
-            <input style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: isMobile ? '10px' : '15px' }} placeholder="e.g. Trigonometry, Mughal Empire" value={subject} onChange={e => setSubject(e.target.value)} />
+            <TopicMatcher
+              subjects={topicSubject ? [topicSubject] : undefined}
+              value={topicOption}
+              onChange={setTopicOption}
+              allowOffSyllabus
+              subjectList={poolSubjects}
+            />
           </div>
 
-          <div style={{ ...flexRow, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : flexRow.alignItems, gap: isMobile ? '0px' : '15px' }}>
-            <div style={{ flex: 1 }}>
-              <FieldLabel icon="difficulty">Difficulty</FieldLabel>
-              <div style={{ ...horizontalDifficultyContainer, width: '100%', boxSizing: 'border-box', marginBottom: isMobile ? '10px' : '15px' }}>
-                {difficultyLevels.map((level) => (
-                  <button
-                    key={level.value}
-                    type="button"
-                    onClick={() => setDifficulty(level.value)}
-                    style={{
-                      ...difficultyTabOption,
-                      flex: 1,
-                      background: difficulty === level.value ? ACCENT : '#f8fafc',
-                      color: difficulty === level.value ? '#ffffff' : '#334155',
-                      borderColor: difficulty === level.value ? ACCENT : '#e2e8f0',
-                    }}
-                  >
-                    {level.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', width: '100%', boxSizing: 'border-box', marginBottom: isMobile ? '10px' : '15px' }}>
-                <div style={{ marginBottom: 0 }}><FieldLabel icon="language"><span style={{ whiteSpace: 'nowrap' }}>Language</span></FieldLabel></div>
-                <select style={{ ...inputStyle, flex: 1, width: 'auto', padding: '11px', marginBottom: 0 }} value={language} onChange={e => setLanguage(e.target.value)}>
-                  <option value="English">English</option>
-                  <option value="Hindi">Hindi</option>
-                </select>
-              </div>
-            </div>
-          </div>
+          <p style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '500', margin: '0 0 12px 0', lineHeight: '1.4' }}>
+            Questions are in English (Hindi subject in Hindi). Hindi-medium is coming soon.
+          </p>
 
           <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: isMobile ? '12px' : '20px', marginTop: isMobile ? '4px' : '15px' }}>
             <button
@@ -1619,7 +1678,7 @@ const BrainFeed = () => {
 };
 
 // Styles Objects Matrix
-const formWrapper = { display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '80vh', padding: '20px', background: '#ffffff', fontFamily: 'Inter, sans-serif' }; const formCard = { background: '#fff', padding: '35px', borderRadius: '20px', border: '1px solid #e2e8f0', width: '100%', maxWidth: '620px' }; const labelStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }; const mandatoryStar = { color: '#ef4444', fontWeight: '900' }; const inputStyle = { width: '100%', padding: '12px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '0.95rem', outline: 'none', marginBottom: '15px', background: '#F8F7FC', color: '#0f172a', fontWeight: '500' }; const flexRow = { display: 'flex', gap: '15px', alignItems: 'center', marginBottom: '5px' }; const actionBtn = { border: 'none', color: '#fff', width: '100%', fontWeight: '700', transition: '0.2s', fontSize: '0.92rem' }; const horizontalDifficultyContainer = { display: 'flex', gap: '8px', width: '100%', marginBottom: '15px' }; const difficultyTabOption = { flex: 1, padding: '11px 12px', borderRadius: '10px', border: '1px solid', fontSize: '0.88rem', fontWeight: '600', cursor: 'pointer', transition: 'all 0.15s ease', textAlign: 'center' }; const feedWrapperStyle = { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', fontFamily: 'Inter, sans-serif' }; const topBarFeedStyle = { position: 'absolute', top: 0, left: 0, width: '100%', padding: '16px 40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxSizing: 'border-box', borderBottom: '1px solid #e2e8f0', background: '#ffffff', zIndex: 12 }; const exitBtnStyle = { background: '#fff', color: '#ef4444', border: '1px solid #fee2e2', padding: '10px 20px', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }; const counterBadgeStyle = { background: '#f1f5f9', color: '#475569', border: '1px solid #e2e8f0', padding: '8px 18px', borderRadius: '30px', fontSize: '0.82rem', fontWeight: '700' }; const mainControlRowStyle = { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '24px', width: '100%', justifyContent: 'center', height: '84vh', marginTop: '65px', boxSizing: 'border-box', padding: '0 40px' }; const sideNavBtnStyle = { width: '48px', height: '48px', borderRadius: '50%', border: '1px solid #e2e8f0', background: '#ffffff', color: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.1rem', fontWeight: '800', boxShadow: '0 1px 3px rgba(0,0,0,0.02)', flexShrink: 0, outline: 'none' }; const viewportContainerStyle = { width: '100%', height: '100%', overflow: 'hidden', position: 'relative', maxWidth: '980px', flexShrink: 0 }; const sliderTrackStyle = { display: 'flex', flexDirection: 'column', width: '100%', height: '100%', transition: 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)' }; const cardSlideInstanceStyle = { width: '100%', height: '100%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box', padding: '10px 0' }; const splitFlexContainerLayout = { display: 'flex', flexDirection: 'row', gap: '20px', width: '100%', height: '100%', alignItems: 'stretch', justifyContent: 'center' }; const fixedQuestionCardStyle = { background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '20px', padding: '30px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '16px', width: '610px', maxHeight: '100%', boxShadow: '0 4px 20px rgba(0,0,0,0.015)', flexShrink: 0 }; const navBtnRect = { padding: '14px 26px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#ffffff', color: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.92rem', fontWeight: '800', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', cursor: 'pointer', gap: '8px', outline: 'none' }; const scrollableCardContentBody = { flex: 1, overflowY: 'auto', paddingRight: '4px', display: 'flex', flexDirection: 'column', gap: '16px' }; const explanationPopupStyle = { background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '12px', padding: '14px 16px', marginBottom: '2px', boxShadow: '0 4px 12px rgba(16,185,129,0.08)' }; const explanationPopupHeader = { fontSize: '0.68rem', fontWeight: '900', letterSpacing: '0.5px', color: '#166534', marginBottom: '6px' }; const explanationPopupText = { margin: 0, fontSize: '0.85rem', color: '#166534', lineHeight: '1.5', fontWeight: '500' }; const qHeaderRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '10px', borderBottom: '1px solid #f1f5f9', flexShrink: 0 }; const qTypeLabel = { background: '#f1f5f9', color: '#475569', padding: '5px 12px', borderRadius: '6px', fontSize: '0.7rem', fontWeight: '700', textTransform: 'uppercase' }; const statusIndicator = { fontSize: '0.75rem', fontWeight: '700' }; const saveBtnStyle = { border: '1px solid #e2e8f0', padding: '8px 16px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: '700' }; const questionTextStyle = { color: '#0f172a', margin: '5px 0', fontSize: '1.2rem', fontWeight: '800', lineHeight: '1.45', flexShrink: 0 }; const optionsContainerStyle = { display: 'flex', flexDirection: 'column', gap: '10px', margin: '5px 0', flexShrink: 0 }; const optionButtonStyle = { width: '100%', textAlign: 'left', padding: '12px 18px', borderRadius: '10px', border: '1px solid', fontSize: '0.92rem', fontWeight: '600', display: 'flex', alignItems: 'center', transition: 'all 0.15s ease' }; const optLabelMarker = { color: '#94a3b8', marginRight: '10px', fontWeight: '700' }; const inlineCardWarningStyle = { background: '#fef2f2', border: '1px solid #fee2e2', color: '#b91c1c', padding: '10px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: '600', flexShrink: 0 }; const modalOverlayStyle = { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000 }; const modalContentCardStyle = { background: '#fff', padding: '30px', borderRadius: '20px', width: '90%', maxWidth: '380px', textAlign: 'center', border: '1px solid #e2e8f0', boxShadow: '0 20px 40px rgba(0,0,0,0.1)' }; const modalActionBtn = { width: '100%', padding: '12px', border: 'none', color: '#fff', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.88rem' }; const accuracyMetricsDashboardBox = { display: 'flex', flexDirection: 'column', gap: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '16px', marginTop: '16px' }; const metricRowItem = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #edf2f7', paddingBottom: '10px' }; const metricLabelText = { fontSize: '0.82rem', fontWeight: '600', color: '#475569' }; const metricValueBadge = { fontSize: '0.78rem', fontWeight: '700', padding: '4px 10px', borderRadius: '6px' };
+const formWrapper = { display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '80vh', padding: '20px', background: '#ffffff', fontFamily: 'Inter, sans-serif' }; const formCard = { background: '#fff', padding: '35px', borderRadius: '20px', border: '1px solid #e2e8f0', width: '100%', maxWidth: '620px' }; const labelStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }; const mandatoryStar = { color: '#ef4444', fontWeight: '900' }; const inputStyle = { width: '100%', padding: '12px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '0.95rem', outline: 'none', marginBottom: '15px', background: '#F8F7FC', color: '#0f172a', fontWeight: '500' }; const flexRow = { display: 'flex', gap: '15px', alignItems: 'center', marginBottom: '5px' }; const actionBtn = { border: 'none', color: '#fff', width: '100%', fontWeight: '700', transition: '0.2s', fontSize: '0.92rem' }; const feedWrapperStyle = { position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', zIndex: 9999, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', fontFamily: 'Inter, sans-serif' }; const topBarFeedStyle = { position: 'absolute', top: 0, left: 0, width: '100%', padding: '16px 40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxSizing: 'border-box', borderBottom: '1px solid #e2e8f0', background: '#ffffff', zIndex: 12 }; const exitBtnStyle = { background: '#fff', color: '#ef4444', border: '1px solid #fee2e2', padding: '10px 20px', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }; const counterBadgeStyle = { background: '#f1f5f9', color: '#475569', border: '1px solid #e2e8f0', padding: '8px 18px', borderRadius: '30px', fontSize: '0.82rem', fontWeight: '700' }; const mainControlRowStyle = { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '24px', width: '100%', justifyContent: 'center', height: '84vh', marginTop: '65px', boxSizing: 'border-box', padding: '0 40px' }; const sideNavBtnStyle = { width: '48px', height: '48px', borderRadius: '50%', border: '1px solid #e2e8f0', background: '#ffffff', color: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.1rem', fontWeight: '800', boxShadow: '0 1px 3px rgba(0,0,0,0.02)', flexShrink: 0, outline: 'none' }; const viewportContainerStyle = { width: '100%', height: '100%', overflow: 'hidden', position: 'relative', maxWidth: '980px', flexShrink: 0 }; const sliderTrackStyle = { display: 'flex', flexDirection: 'column', width: '100%', height: '100%', transition: 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)' }; const cardSlideInstanceStyle = { width: '100%', height: '100%', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box', padding: '10px 0' }; const splitFlexContainerLayout = { display: 'flex', flexDirection: 'row', gap: '20px', width: '100%', height: '100%', alignItems: 'stretch', justifyContent: 'center' }; const fixedQuestionCardStyle = { background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '20px', padding: '30px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '16px', width: '610px', maxHeight: '100%', boxShadow: '0 4px 20px rgba(0,0,0,0.015)', flexShrink: 0 }; const navBtnRect = { padding: '14px 26px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#ffffff', color: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.92rem', fontWeight: '800', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', cursor: 'pointer', gap: '8px', outline: 'none' }; const scrollableCardContentBody = { flex: 1, overflowY: 'auto', paddingRight: '4px', display: 'flex', flexDirection: 'column', gap: '16px' }; const explanationPopupStyle = { background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '12px', padding: '14px 16px', marginBottom: '2px', boxShadow: '0 4px 12px rgba(16,185,129,0.08)' }; const explanationPopupHeader = { fontSize: '0.68rem', fontWeight: '900', letterSpacing: '0.5px', color: '#166534', marginBottom: '6px' }; const explanationPopupText = { margin: 0, fontSize: '0.85rem', color: '#166534', lineHeight: '1.5', fontWeight: '500' }; const qHeaderRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '10px', borderBottom: '1px solid #f1f5f9', flexShrink: 0 }; const qTypeLabel = { background: '#f1f5f9', color: '#475569', padding: '5px 12px', borderRadius: '6px', fontSize: '0.7rem', fontWeight: '700', textTransform: 'uppercase' }; const statusIndicator = { fontSize: '0.75rem', fontWeight: '700' }; const saveBtnStyle = { border: '1px solid #e2e8f0', padding: '8px 16px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: '700' }; const questionTextStyle = { color: '#0f172a', margin: '5px 0', fontSize: '1.2rem', fontWeight: '800', lineHeight: '1.45', flexShrink: 0 }; const optionsContainerStyle = { display: 'flex', flexDirection: 'column', gap: '10px', margin: '5px 0', flexShrink: 0 }; const optionButtonStyle = { width: '100%', textAlign: 'left', padding: '12px 18px', borderRadius: '10px', border: '1px solid', fontSize: '0.92rem', fontWeight: '600', display: 'flex', alignItems: 'center', transition: 'all 0.15s ease' }; const optLabelMarker = { color: '#94a3b8', marginRight: '10px', fontWeight: '700' }; const inlineCardWarningStyle = { background: '#fef2f2', border: '1px solid #fee2e2', color: '#b91c1c', padding: '10px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: '600', flexShrink: 0 }; const modalOverlayStyle = { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100000 }; const modalContentCardStyle = { background: '#fff', padding: '30px', borderRadius: '20px', width: '90%', maxWidth: '380px', textAlign: 'center', border: '1px solid #e2e8f0', boxShadow: '0 20px 40px rgba(0,0,0,0.1)' }; const modalActionBtn = { width: '100%', padding: '12px', border: 'none', color: '#fff', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.88rem' }; const accuracyMetricsDashboardBox = { display: 'flex', flexDirection: 'column', gap: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '16px', marginTop: '16px' }; const metricRowItem = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #edf2f7', paddingBottom: '10px' }; const metricLabelText = { fontSize: '0.82rem', fontWeight: '600', color: '#475569' }; const metricValueBadge = { fontSize: '0.78rem', fontWeight: '700', padding: '4px 10px', borderRadius: '6px' };
 const modeHintTextStyle = { fontSize: '0.65rem', color: '#f59e0b', fontWeight: '700' };
 const scrollHintStyle = { textAlign: 'center', fontSize: '0.68rem', color: '#94a3b8', fontWeight: '600', pointerEvents: 'none', flex: 1 };
 
