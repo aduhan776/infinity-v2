@@ -5,6 +5,7 @@ import { useUserData } from '../context/UserDataContext';
 import useBackClose from '../hooks/useBackClose';
 import TopicMatcher from '../components/TopicMatcher';
 import ExamPicker from '../components/ExamPicker';
+import SubjectPicker from '../components/SubjectPicker';
 
 const ConfirmRow = ({ label, value }) => (
   <div className="ai-confirm-row" style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '10px 0', borderBottom: '1px solid #f1f5f9' }}>
@@ -70,6 +71,7 @@ const AiTests = ({ onStartTest }) => {
   const [secFormKey, setSecFormKey] = useState(0);      // remounts the section TopicMatcher on save / edit / cancel
   // Subjects from GET /api/pool/taxonomy (loaded once, when a Topic or Customized form opens).
   const [poolSubjects, setPoolSubjects] = useState([]);
+  const [poolTaxonomy, setPoolTaxonomy] = useState([]); // full taxonomy subjects (with aliases) for SubjectPicker
   const [poolSubjectsError, setPoolSubjectsError] = useState('');
   const poolTaxonomyLoadedRef = useRef(false);
 
@@ -266,6 +268,7 @@ const AiTests = ({ onStartTest }) => {
       .then(data => {
         if (data && data.success && Array.isArray(data.subjects)) {
           setPoolSubjects(data.subjects.map(s => s.subject).filter(Boolean));
+          setPoolTaxonomy(data.subjects);
           setPoolSubjectsError('');
         } else {
           poolTaxonomyLoadedRef.current = false;
@@ -1668,27 +1671,23 @@ const AiTests = ({ onStartTest }) => {
               onChange={setTopicExam}
             />
 
-            <div>
-              <label style={labelStyle}>Subject</label>
-              <select
-                style={{ ...inputStyle, padding: '11px' }}
-                value={topicSubject}
-                onChange={e => {
-                  const next = e.target.value;
-                  setTopicSubject(next);
-                  // A topic chosen under another subject no longer fits: choose again.
-                  if (topicOption && next && topicOption.subject !== next) setTopicOption(null);
-                }}
-              >
-                <option value="">Any subject</option>
-                {poolSubjects.map(s => <option key={s} value={s}>{s}</option>)}
-              </select>
-              {poolSubjectsError && <p style={{ ...qsErrorText, marginTop: '-6px' }}>{poolSubjectsError}</p>}
-            </div>
+            <SubjectPicker
+              label="Subject"
+              subjects={poolTaxonomy}
+              value={topicSubject}
+              error={poolSubjectsError}
+              onChange={next => {
+                if (next === topicSubject) return; // same subject again: keep the topic
+                setTopicSubject(next);
+                // A different subject (or Any subject): the topic must be chosen again.
+                setTopicOption(null);
+              }}
+            />
 
             <div>
               <label style={labelStyle}>Topic <span style={mandatoryStar}>*</span></label>
               <TopicMatcher
+                key={'topic-' + (topicSubject || 'any')} // remounts empty when the subject changes
                 subjects={topicSubject ? [topicSubject] : undefined}
                 value={topicOption}
                 onChange={setTopicOption}
