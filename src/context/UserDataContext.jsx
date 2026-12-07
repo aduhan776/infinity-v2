@@ -4,7 +4,7 @@ import { authFetch } from '../utils/apiClient';
 
 // --- 🌐 SHARED LIGHTWEIGHT USER DATA CONTEXT ---
 // Every screen used to fetch the same few profile fields for itself (header
-// name, BrainFeed counters, admin flag, credit balances), so a single
+// name, BrainFeed counters, admin flag, NEUX balance), so a single
 // navigation session could hit the `profiles` table four or five separate
 // times for data that never changes between pages. This context fetches that
 // set ONCE per authenticated user and hands it to whoever needs it.
@@ -18,8 +18,7 @@ const DEFAULT_USER_DATA = {
   brainfeed_count: 0,
   brainfeed_accuracy: 0,
   is_admin: false,
-  brainfeed_credits: null, // null = not loaded yet (screens render "Loading...")
-  ai_labs_credits: null,   // null = not loaded yet
+  neux_balance: null, // one balance for BrainFeed + AI Labs; null = not loaded yet (screens render "Loading...")
 };
 
 const UserDataContext = createContext(null);
@@ -88,7 +87,7 @@ export function UserDataProvider({ children }) {
         const data = await response.json();
         return data && data.success ? data : null;
       } catch (err) {
-        console.warn('Could not fetch credits for shared user data (non-blocking):', err);
+        console.warn('Could not fetch NEUX balance for shared user data (non-blocking):', err);
         return null;
       }
     })();
@@ -100,8 +99,7 @@ export function UserDataProvider({ children }) {
       brainfeed_count: profile?.brainfeed_count || 0,
       brainfeed_accuracy: profile?.brainfeed_accuracy || 0,
       is_admin: profile?.is_admin === true,
-      brainfeed_credits: typeof credits?.brainfeedCredits === 'number' ? credits.brainfeedCredits : null,
-      ai_labs_credits: typeof credits?.aiLabsCredits === 'number' ? credits.aiLabsCredits : null,
+      neux_balance: typeof credits?.neuxBalance === 'number' ? credits.neuxBalance : null,
     });
 
     setLoading(false);
@@ -126,12 +124,9 @@ export function UserDataProvider({ children }) {
   // Call sites that already receive the authoritative new value back from the
   // backend push it in here, so every screen reading this context updates
   // immediately instead of waiting on a re-fetch.
-  const updateCredits = useCallback(({ brainfeedCredits, aiLabsCredits } = {}) => {
-    setUserData(prev => ({
-      ...prev,
-      ...(typeof brainfeedCredits === 'number' ? { brainfeed_credits: brainfeedCredits } : {}),
-      ...(typeof aiLabsCredits === 'number' ? { ai_labs_credits: aiLabsCredits } : {}),
-    }));
+  const updateNeuxBalance = useCallback((neuxBalance) => {
+    if (typeof neuxBalance !== 'number') return;
+    setUserData(prev => ({ ...prev, neux_balance: neuxBalance }));
   }, []);
 
   const updateBrainfeedStats = useCallback(({ brainfeedCount, brainfeedAccuracy } = {}) => {
@@ -147,7 +142,7 @@ export function UserDataProvider({ children }) {
     loading,
     refresh,
     refetch: refresh, // alias — both names are available to call sites
-    updateCredits,
+    updateNeuxBalance,
     updateBrainfeedStats,
   };
 

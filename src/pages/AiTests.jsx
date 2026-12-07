@@ -17,6 +17,13 @@ const ConfirmRow = ({ label, value }) => (
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
 
+// Error text when /api/pool/get-questions answers { insufficientCredits: true }.
+const neuxShortMessage = (data) => (
+  typeof data.required === 'number' && typeof data.available === 'number'
+    ? `This test needs ${data.required} NEUX and you have ${data.available}.`
+    : "You do not have enough NEUX for this test."
+);
+
 // 🆕 Shown whenever a Subjective question type is picked. Subjective questions
 // cost twice as much quota as Objective ones (generation plus image evaluation
 // and written feedback), and that has to be stated before the student commits
@@ -31,7 +38,7 @@ const SubjectiveCostNote = () => (
       <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
     </svg>
     <span style={{ color: '#92400e', fontSize: '0.76rem', fontWeight: '600', lineHeight: '1.4' }}>
-      Subjective questions use 2 credits each (Objective use 1).
+      Subjective questions use 2 NEUX each (Objective use 1).
     </span>
   </div>
 );
@@ -120,6 +127,7 @@ const AiTests = ({ onStartTest }) => {
   // Choice groups (e.g. SSC GD Part D: English OR Hindi): { [choiceGroup]: chosen section key, '' = not chosen yet }
   const [presetChoices, setPresetChoices] = useState({});
   const [presetCreditsAvailable, setPresetCreditsAvailable] = useState(null);
+  const [presetCreditsRequired, setPresetCreditsRequired] = useState(null); // NEUX the official pattern costs (from the backend)
   const [presetTotalDuration, setPresetTotalDuration] = useState(''); // whole-paper time, used when the pattern has no sectional timing
   const [stdTitle, setStdTitle] = useState('');
   const qsDebounceRef = useRef(null);
@@ -140,14 +148,14 @@ const AiTests = ({ onStartTest }) => {
   const qsSearchInputRef = useRef(null);  // "Search exam" input (focused after Clear)
   useEffect(() => { qsViewRef.current = view; }, [view]);
 
-  // --- 🆕 AI LABS CREDITS (billed per question: Objective = 1, Subjective = 2) ---
+  // --- 🆕 NEUX BALANCE (AI Labs bills per question: Objective = 1 NEUX, Subjective = 2 NEUX) ---
   // The balance comes from the shared user data
   // context, which calls /api/credits once per authenticated user instead of
   // on every visit to this page. Deductions below push the new balance straight
   // into that context, so the badge still updates instantly, with no re-fetch.
   const {
-    ai_labs_credits: aiLabsCredits, // null = not loaded yet
-    updateCredits
+    neux_balance: neuxBalance, // null = not loaded yet
+    updateNeuxBalance
   } = useUserData();
 
   // 🆕 Charge for a finished generation run. Called only after everything
@@ -161,14 +169,14 @@ const AiTests = ({ onStartTest }) => {
         body: JSON.stringify({ testId, testTitle, objectiveCount, subjectiveCount })
       });
       const data = await response.json();
-      if (data.success && typeof data.updatedAiLabsCredits === 'number') {
+      if (data.success && typeof data.neuxBalance === 'number') {
         // Local-only update — the backend already charged the account, so the
         // shared context just takes the authoritative new balance it returned.
-        updateCredits({ aiLabsCredits: data.updatedAiLabsCredits });
+        updateNeuxBalance(data.neuxBalance);
       }
     } catch (err) {
       // Non-blocking: never block the student from using a test they've already been given.
-      console.warn("Could not deduct AI Labs credits (non-blocking):", err);
+      console.warn("Could not deduct AI Labs NEUX (non-blocking):", err);
     }
   };
 
@@ -204,17 +212,17 @@ const AiTests = ({ onStartTest }) => {
       if (!data.success) return true; // check itself failed — let get-questions be the gate
 
       if (!data.sufficient) {
-        updateCredits({ aiLabsCredits: data.available });
+        updateNeuxBalance(data.available);
         alert(
-          `You do not have enough question credits in AI Labs.\n\n` +
-          `This test needs ${data.required} credit${data.required === 1 ? '' : 's'} and you have ${data.available}.\n\n` +
-          `Subjective questions use 2 credits each, Objective use 1.`
+          `You do not have enough NEUX.\n\n` +
+          `This test needs ${data.required} NEUX and you have ${data.available}.\n\n` +
+          `Subjective questions use 2 NEUX each, Objective use 1.`
         );
         return false;
       }
       return true;
     } catch (err) {
-      console.warn("Credit pre-check failed (non-blocking):", err);
+      console.warn("NEUX pre-check failed (non-blocking):", err);
       return true; // get-questions still enforces server-side
     }
   };
@@ -333,8 +341,8 @@ const AiTests = ({ onStartTest }) => {
 
       if (data && data.notAvailable) return { questions: [], notAvailable: true };
       if (data && data.insufficientCredits) {
-        updateCredits({ aiLabsCredits: data.available ?? 0 });
-        throw new Error("You do not have enough question credits in AI Labs for this test.");
+        updateNeuxBalance(data.available ?? 0);
+        throw new Error(neuxShortMessage(data));
       }
       if (!data || !data.success) throw new Error((data && data.error) || `Could not build the "${sec.name}" section.`);
       const got = Array.isArray(data.questions) ? data.questions : [];
@@ -411,8 +419,8 @@ const AiTests = ({ onStartTest }) => {
       if (data && data.insufficientCredits) {
         // The pre-check should normally catch this before any batch runs;
         // reaching it here means the balance changed mid-generation.
-        updateCredits({ aiLabsCredits: data.available ?? 0 });
-        throw new Error("You do not have enough question credits in AI Labs for this test.");
+        updateNeuxBalance(data.available ?? 0);
+        throw new Error(neuxShortMessage(data));
       }
       if (data && data.upstreamBusy) throw new Error(data.error || "The question service is busy. Please try again in a minute.");
       if (!data || !data.success) throw new Error((data && data.error) || "Could not get questions for this topic.");
@@ -927,8 +935,10 @@ const AiTests = ({ onStartTest }) => {
       setPresetEdits(makePresetEdits(data.pattern));
       setPresetTotalDuration(officialTotalDuration(data.pattern));
       const available = data.credits && typeof data.credits.available === 'number' ? data.credits.available : null;
+      const required = data.credits && typeof data.credits.required === 'number' ? data.credits.required : null;
       setPresetCreditsAvailable(available);
-      if (available !== null) updateCredits({ aiLabsCredits: available });
+      setPresetCreditsRequired(required);
+      if (available !== null) updateNeuxBalance(available);
     } catch {
       if (reqId !== qsPatternReqRef.current) return;
       setQsError('Could not load this exam pattern.');
@@ -1148,6 +1158,7 @@ const AiTests = ({ onStartTest }) => {
     setPresetEdits([]);
     setPresetChoices({});
     setPresetCreditsAvailable(null);
+    setPresetCreditsRequired(null);
     setPresetTotalDuration('');
     setStdTitle('');
   };
@@ -1198,8 +1209,15 @@ const AiTests = ({ onStartTest }) => {
   const presetEditsValid = presetActiveEdits.length > 0
     && presetActiveEdits.every(e => presetSectionFields.every(f => presetFieldValid[f](e[f])))
     && (presetIsSectional || presetTotalDurationValid);
-  const presetCreditsHave = aiLabsCredits ?? presetCreditsAvailable;
-  const presetNotEnoughCredits = typeof presetCreditsHave === 'number' && presetCreditsHave < presetTotals.questions;
+  const presetCreditsHave = neuxBalance ?? presetCreditsAvailable;
+  // NEUX this mock costs. The backend's credits.required prices the official
+  // pattern; once the student changes question counts that figure no longer
+  // applies, so fall back to the edited count (mock questions are Objective, 1 NEUX each).
+  const presetOfficialQuestions = presetActiveIdx.reduce((acc, i) => acc + (Number(presetSections[i].questions) || 0), 0);
+  const presetNeuxNeeded = typeof presetCreditsRequired === 'number' && presetTotals.questions === presetOfficialQuestions
+    ? presetCreditsRequired
+    : presetTotals.questions;
+  const presetNotEnoughCredits = typeof presetCreditsHave === 'number' && presetCreditsHave < presetNeuxNeeded;
   const presetCanContinue = Boolean(presetPattern) && presetChoicesComplete && presetEditsValid && !presetNotEnoughCredits;
 
   const openStandardConfirm = () => {
@@ -1345,7 +1363,7 @@ const AiTests = ({ onStartTest }) => {
         <>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
             <div style={quotaBadgeStyle}>
-              {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
+              {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
             </div>
           </div>
           <header className="ai-select-header" style={{ textAlign: 'center', marginBottom: '30px' }}>
@@ -1467,7 +1485,7 @@ const AiTests = ({ onStartTest }) => {
           <div style={formCard} className="ai-form-card">
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
               <div style={quotaBadgeStyle}>
-                {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
+                {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
               </div>
             </div>
             <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Full Scale Exam Blueprint</h2>
@@ -1658,7 +1676,7 @@ const AiTests = ({ onStartTest }) => {
           <div style={formCard} className="ai-form-card">
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
               <div style={quotaBadgeStyle}>
-                {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
+                {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
               </div>
             </div>
             <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Targeted Topic Drill</h2>
@@ -1821,7 +1839,7 @@ const AiTests = ({ onStartTest }) => {
           <div style={formCard} className="ai-form-card" ref={qsFormTopRef}>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
               <div style={quotaBadgeStyle}>
-                {aiLabsCredits === null ? 'Loading...' : `${aiLabsCredits} question${aiLabsCredits === 1 ? '' : 's'} left`}
+                {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
               </div>
             </div>
             <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Standard Mock Test</h2>
@@ -2048,11 +2066,11 @@ const AiTests = ({ onStartTest }) => {
                   </p>
 
                   <div style={{ fontSize: '0.85rem', fontWeight: '700', color: presetNotEnoughCredits ? '#b91c1c' : '#1e293b', lineHeight: '1.5' }}>
-                    This mock needs {presetTotals.questions} question credit{presetTotals.questions === 1 ? '' : 's'}.
+                    This mock needs {presetNeuxNeeded} NEUX.
                     {typeof presetCreditsHave === 'number' ? ` You have ${presetCreditsHave}.` : ''}
                     {presetNotEnoughCredits && (
                       <div style={{ color: '#b45309', fontWeight: '600', fontSize: '0.8rem', marginTop: '2px' }}>
-                        Not enough credits for this mock. Recharge is coming soon.
+                        Not enough NEUX for this mock.
                       </div>
                     )}
                   </div>
@@ -2107,7 +2125,7 @@ const AiTests = ({ onStartTest }) => {
             <ConfirmRow label="Total Questions" value={presetTotals.questions} />
             <ConfirmRow label="Total Marks" value={Math.round(presetTotals.marks * 100) / 100} />
             <ConfirmRow label={presetIsSectional ? 'Duration' : 'Duration (whole paper)'} value={`${presetTotals.duration} mins`} />
-            <ConfirmRow label="Credits Needed" value={presetTotals.questions} />
+            <ConfirmRow label="NEUX Needed" value={presetNeuxNeeded} />
 
             <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {presetActiveIdx.map((secIdx, n) => {

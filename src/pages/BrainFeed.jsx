@@ -131,11 +131,11 @@ const BrainFeed = () => {
 
   // --- 🌐 SHARED USER DATA: the quota badge reads the balance straight from
   // the app-wide context (fetched once per authenticated user), and every
-  // credit change on this page is mirrored back into it — so there is no
+  // NEUX balance change on this page is mirrored back into it — so there is no
   // page-local copy of the balance to drift out of sync. ---
   const {
-    brainfeed_credits: brainfeedCredits, // null = not loaded yet
-    updateCredits,
+    neux_balance: neuxBalance, // null = not loaded yet
+    updateNeuxBalance,
     updateBrainfeedStats
   } = useUserData();
   const [historySessions, setHistorySessions] = useState([]);
@@ -151,7 +151,7 @@ const BrainFeed = () => {
 
   // The top-right quota badge used to be fed by its own /api/brainfeed/history
   // call (and a refresh of it on every return to the choice screen) purely to
-  // read `brainfeedCredits`. That balance now comes from the shared user data
+  // read the balance. That balance (NEUX) now comes from the shared user data
   // context, so those extra round-trips are gone.
 
   // --- 🆕 Fetch the list of past BrainFeed sessions for the "Revise Previous Sessions" screen ---
@@ -165,7 +165,7 @@ const BrainFeed = () => {
       const data = await response.json();
       if (data.success) {
         setHistorySessions(data.sessions || []);
-        // `data.brainfeedCredits` is still returned by this route, but the
+        // `data.neuxBalance` is also returned by this route, but the
         // badge reads the balance from the shared context now, so it's ignored.
       } else {
         setHistoryError(data.error || 'Could not load your past sessions.');
@@ -735,11 +735,11 @@ const BrainFeed = () => {
             body: JSON.stringify({ sessionUUID: activeSessionUUID, exam: labels.exam, subjectSection: labels.subjectSection, subject: labels.subject })
           });
           const creditData = await creditResponse.json();
-          if (creditData.success && typeof creditData.updatedBrainfeedCredits === 'number') {
+          if (creditData.success && typeof creditData.neuxBalance === 'number') {
             // The only thing keeping this page's badge in sync: push the new
-            // balance the backend just returned into the shared context —
+            // NEUX balance the backend just returned into the shared context —
             // local state only, no re-fetch.
-            updateCredits({ brainfeedCredits: creditData.updatedBrainfeedCredits });
+            updateNeuxBalance(creditData.neuxBalance);
           }
         } catch (creditErr) {
           // Non-blocking: don't stop the student from practicing over a credit-tracking hiccup.
@@ -786,12 +786,15 @@ const BrainFeed = () => {
           setHasLoadedMore(false);
         }
       } else if (data.insufficientCredits) {
-        // Out of BrainFeed sessions — nothing was generated and nothing charged.
-        if (typeof data.available === 'number') updateCredits({ brainfeedCredits: data.available });
+        // Not enough NEUX for a session — nothing was generated and nothing charged.
+        if (typeof data.available === 'number') updateNeuxBalance(data.available);
+        const neuxRequired = typeof data.required === 'number' ? data.required : BRAINFEED_SESSION_NEUX;
         setCustomAlert({
           show: true,
-          title: 'No Sessions Left',
-          message: data.error || "You're out of BrainFeed sessions. Add more to keep practising."
+          title: 'Not Enough NEUX',
+          message: typeof data.available === 'number'
+            ? `A BrainFeed session needs ${neuxRequired} NEUX and you have ${data.available}.`
+            : `A BrainFeed session needs ${neuxRequired} NEUX and you don't have enough.`
         });
       } else if (data.upstreamBusy) {
         // Question service is overloaded. No credit was spent, since
@@ -1499,7 +1502,8 @@ const BrainFeed = () => {
         <div style={brainfeedContainerStyle} className="bf-container">
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
             <div style={quotaBadgeStyle}>
-              {brainfeedCredits === null ? 'Loading...' : `${brainfeedCredits} session${brainfeedCredits === 1 ? '' : 's'} left`}
+              {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
+              <span style={{ fontSize: '0.7rem', fontWeight: '600', opacity: 0.75, marginLeft: '6px' }}>· {BRAINFEED_SESSION_NEUX} NEUX per session</span>
             </div>
           </div>
 
@@ -1601,7 +1605,8 @@ const BrainFeed = () => {
         <div style={{ width: '100%', maxWidth: '600px', boxSizing: 'border-box' }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
             <div style={quotaBadgeStyle}>
-              {brainfeedCredits === null ? 'Loading...' : `${brainfeedCredits} session${brainfeedCredits === 1 ? '' : 's'} left`}
+              {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
+              <span style={{ fontSize: '0.7rem', fontWeight: '600', opacity: 0.75, marginLeft: '6px' }}>· {BRAINFEED_SESSION_NEUX} NEUX per session</span>
             </div>
           </div>
           <div style={{
@@ -1697,6 +1702,8 @@ const fullMockCardStyleBF = { background: '#ffffff', padding: '26px', borderRadi
 const indigoIconFrameStyle = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0e7ff', border: '1px solid #c7d2fe' };
 const indigoBadgeStyle = { background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' };
 const indigoActionBtnStyle = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' };
+// Price of one BrainFeed session (charged by /api/brainfeed/deduct-credit).
+const BRAINFEED_SESSION_NEUX = 15;
 // Rectangular-with-rounded-corners quota badge (distinct from the fully pill-shaped AI Labs badges, per request)
 const quotaBadgeStyle = { background: '#e0e7ff', color: ACCENT, padding: '8px 18px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '700', whiteSpace: 'nowrap', border: '1px solid #c7d2fe' };
 const backLinkStyle = { background: 'none', border: 'none', color: ACCENT, fontWeight: '700', fontSize: '0.85rem', cursor: 'pointer', padding: 0 };
