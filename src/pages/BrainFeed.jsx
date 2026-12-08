@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import LatexText from '../components/LatexText'; // 👈 YEH IMPORT GAYAB THA BHAI, AB FIXED HAI!
@@ -1500,7 +1500,8 @@ const BrainFeed = () => {
       {/* 🆕 CHOICE SCREEN — mirrors AI Test Lab's exact container/grid/card styles for consistency */}
       {landingView === 'choice' && (
         <div style={brainfeedContainerStyle} className="bf-container">
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', marginBottom: '10px' }}>
+            <Link to="/recharge" style={{ display: 'inline-flex', alignItems: 'center', marginRight: '10px', padding: '6px 12px', borderRadius: '8px', background: '#0f172a', color: '#ffffff', fontSize: '0.78rem', fontWeight: '700', textDecoration: 'none' }}>+ Recharge</Link>
             <div style={quotaBadgeStyle}>
               {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
               <span style={{ fontSize: '0.7rem', fontWeight: '600', opacity: 0.75, marginLeft: '6px' }}>· {BRAINFEED_SESSION_NEUX} NEUX per session</span>

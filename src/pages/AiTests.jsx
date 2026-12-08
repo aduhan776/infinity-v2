@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import { useUserData } from '../context/UserDataContext';
@@ -1361,7 +1362,8 @@ const AiTests = ({ onStartTest }) => {
 
       {view === 'selection' && (
         <>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', marginBottom: '10px' }}>
+            <Link to="/recharge" style={{ display: 'inline-flex', alignItems: 'center', marginRight: '10px', padding: '6px 12px', borderRadius: '8px', background: '#0f172a', color: '#ffffff', fontSize: '0.78rem', fontWeight: '700', textDecoration: 'none' }}>+ Recharge</Link>
             <div style={quotaBadgeStyle}>
               {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
             </div>
