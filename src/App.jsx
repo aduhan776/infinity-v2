@@ -671,7 +671,7 @@ function AppShell() {
                 <span style={{ color: '#f59e0b' }}>💎</span> Need more NEUX?
               </div>
               <p style={{ fontSize: '0.72rem', color: '#64748b', margin: '6px 0 12px 0', lineHeight: '1.4', fontWeight: '500' }}>
-                Packs from ₹49 with up to 27% bonus. NEUX never expire.
+                Packs from ₹49 with up to 10% bonus. NEUX never expire.
               </p>
               <button type="button" style={upgradeCardActionBtn} onClick={() => { setActiveTab('recharge'); setMobileSidebarOpen(false); }}>
                 Recharge NEUX
