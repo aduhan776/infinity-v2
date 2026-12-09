@@ -221,9 +221,13 @@ const BrainFeed = () => {
           question: q.question_text || q.question,
           options: q.options || ["A", "B", "C", "D"],
           correct: q.correct_option_index,
-          explanation: q.explanation || "Verified conceptual reference."
+          explanation: q.explanation || "Verified conceptual reference.",
+          saved: !!q.saved // the backend marks questions already in the student's Library
         };
       }).filter(Boolean);
+
+      const restoredSaved = {};
+      orderedQuestions.forEach((q, idx) => { if (q.saved) restoredSaved[idx] = true; });
 
       const restoredAnswers = {};
       const restoredResults = {};
@@ -242,6 +246,7 @@ const BrainFeed = () => {
       setQuestions(orderedQuestions);
       setSelectedAnswers(restoredAnswers);
       setAnswerResults(restoredResults);
+      setSavedStatus(restoredSaved);
       setCurrentIdx(0);
       setSessionMode('revise');
       setIsFeedActive(true);
@@ -368,6 +373,8 @@ const BrainFeed = () => {
     setQuestions(saved.questions);
     setSelectedAnswers(saved.selectedAnswers || {});
     setAnswerResults(saved.answerResults || {});
+    // Keep the "Saved" badges too (older snapshots won't have this — fine).
+    setSavedStatus(saved.savedStatus || {});
     setCurrentIdx(restoredIdx);
     setExam(saved.exam || '');
     setSubjectSection(saved.subjectSection || '');
@@ -489,7 +496,7 @@ const BrainFeed = () => {
     if (!isFeedActive || sessionMode !== 'live' || questions.length === 0) return;
     try {
       localStorage.setItem(BRAINFEED_SESSION_KEY, JSON.stringify({
-        questions, selectedAnswers, answerResults, currentIdx,
+        questions, selectedAnswers, answerResults, savedStatus, currentIdx,
         exam, subjectSection, subject,
         examPick: sessionTarget ? sessionTarget.examPick : null,
         topicOption: sessionTarget ? sessionTarget.topicOption : null,
@@ -498,7 +505,7 @@ const BrainFeed = () => {
     } catch (e) {
       console.error("Failed to save BrainFeed session locally:", e);
     }
-  }, [questions, selectedAnswers, answerResults, currentIdx, isFeedActive, sessionMode, sessionTarget]);
+  }, [questions, selectedAnswers, answerResults, savedStatus, currentIdx, isFeedActive, sessionMode, sessionTarget]);
 
   // --- 🏁 Fires the end-of-session summary — called either after the 7s grace period
   // on the last question, or the moment the person tries to interact with it again.
@@ -1116,7 +1123,7 @@ const BrainFeed = () => {
     setCurrentIdx(0);
     setSelectedAnswers({});
     setAnswerResults({});
-    setSavedStatus({});
+    // savedStatus is kept: same questions, and they are still in the Library.
     setShowWarning(false);
   };
 
