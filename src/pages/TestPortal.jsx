@@ -54,6 +54,20 @@ const clearAutosave = (testId) => {
   }
 };
 
+// True only when a test object actually carries its questions (a flat
+// questions_list or sections with questions). Some callers (Library's
+// "Reattempt Test", the AI folder on Dashboard, shared-test invites) only
+// have the attempt/summary row, which has the id and title but no
+// questions — using that as-is opened an empty paper ("Question 1 of 0").
+const hasPlayableQuestions = (d) => {
+  if (!d) return false;
+  if (Array.isArray(d.questions_list) && d.questions_list.length > 0) return true;
+  if (Array.isArray(d.sections)) {
+    return d.sections.some(sec => Array.isArray(sec?.questions) && sec.questions.length > 0);
+  }
+  return false;
+};
+
 const TestPortal = ({ testData, onExit }) => {
   // 🧭 STEP B: FETCH-BY-ID RESOLUTION
   // Normal in-app flow: testData arrives as a prop (from App.jsx's
@@ -64,13 +78,16 @@ const TestPortal = ({ testData, onExit }) => {
   // uses (IndexedDB for AI Labs tests, /api/tests/load for Test Series /
   // mock_tests). Only runs when testData wasn't already provided.
   const { testId: urlTestId } = useParams();
-  const [resolvedTestData, setResolvedTestData] = useState(testData || null);
+  const propHasQuestions = hasPlayableQuestions(testData);
+  const [resolvedTestData, setResolvedTestData] = useState(propHasQuestions ? testData : null);
   const [resolveError, setResolveError] = useState(null);
-  const [isResolving, setIsResolving] = useState(!testData);
+  const [isResolving, setIsResolving] = useState(!propHasQuestions);
 
   useEffect(() => {
-    // If App.jsx already handed us the data (normal navigation), just use it.
-    if (testData) {
+    // If App.jsx already handed us the full test (normal navigation), just use it.
+    // A prop without questions (summary/attempt row) falls through and is
+    // resolved by id below, exactly like a reload / direct URL.
+    if (propHasQuestions) {
       setResolvedTestData(testData);
       setIsResolving(false);
       setResolveError(null);
@@ -99,7 +116,11 @@ const TestPortal = ({ testData, onExit }) => {
         // test below (AI Labs blueprint or mock_tests/Test Series row).
         const localDraft = await getFromLocalStore("test_sessions", urlTestId).catch(() => null);
         if (cancelled) return;
-        if (localDraft && localDraft.status === 'draft') {
+        if (localDraft && localDraft.status === 'draft' && !hasPlayableQuestions(localDraft)) {
+          // A draft saved from an empty paper (the old reattempt bug) can't be
+          // resumed — drop it so it stops shadowing the real test.
+          await deleteFromLocalStore("test_sessions", urlTestId).catch(() => {});
+        } else if (localDraft && localDraft.status === 'draft') {
           setResolvedTestData({
             id: localDraft.test_id,
             title: localDraft.title,
@@ -132,7 +153,7 @@ const TestPortal = ({ testData, onExit }) => {
           });
           const draftJson = await draftRes.json();
           if (cancelled) return;
-          if (draftJson.success && draftJson.draft) {
+          if (draftJson.success && draftJson.draft && hasPlayableQuestions(draftJson.draft.draft_meta)) {
             const row = draftJson.draft;
             const meta = row.draft_meta || {};
             setResolvedTestData({
