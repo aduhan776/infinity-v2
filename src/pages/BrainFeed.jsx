@@ -381,9 +381,9 @@ const BrainFeed = () => {
     setSubject(saved.subject || '');
     setSessionTarget({ examPick: saved.examPick || null, topicOption: saved.topicOption || null });
     // 🆕 Restore the same sessionUUID this saved session was using, so that
-    // completing it now updates the same brainfeed_sessions row (and any
-    // future deduct-credit calls, e.g. Load More, reference the same session)
-    // instead of creating a duplicate.
+    // completing it now updates the same brainfeed_sessions row (and a
+    // Load More batch builds its paid reference from it) instead of
+    // creating a duplicate.
     const restoredUUID = saved.sessionUUID || crypto.randomUUID();
     sessionUUIDRef.current = restoredUUID;
     setSessionUUID(restoredUUID);
@@ -692,9 +692,8 @@ const BrainFeed = () => {
         return;
       }
 
-      // 🆕 The sessionUUID is generated up front (a fresh load gets a brand-new
-      // one; Load More reuses the same one so both deductions reference the
-      // same logical session), but the credit is NOT deducted yet — see below.
+      // The sessionUUID is generated up front (a fresh load gets a brand-new
+      // one; Load More reuses it so the saved session row stays the same).
       const activeSessionUUID = isLoadMore ? sessionUUIDRef.current : crypto.randomUUID();
 
       // POST /api/pool/get-questions — the chapters of the chosen topic option
@@ -710,6 +709,16 @@ const BrainFeed = () => {
         type: 'Objective',
         origin: 'brainfeed',
         revealAnswers: true,
+        // 💎 The server charges this session itself, before making questions.
+        // A Load More batch is its own paid "paper" (15 NEUX), so it gets its
+        // own reference; a retry of the same request reuses it and is never
+        // charged twice.
+        paper: {
+          ref: isLoadMore ? `${activeSessionUUID}:more:${questions.length}` : activeSessionUUID,
+          label: [labels.exam, labels.subjectSection, labels.subject].filter(Boolean).length
+            ? `${labels.exam || 'BrainFeed'} — ${labels.subjectSection || ''}${labels.subject ? ': ' + labels.subject : ''}`.trim()
+            : 'BrainFeed Session'
+        },
         excludeIds: isLoadMore ? questions.map(q => q.id).slice(-600) : []
       };
       if (targetExam && targetExam.id) requestBody.examPatternId = targetExam.id;
@@ -720,13 +729,10 @@ const BrainFeed = () => {
       });
       const data = await response.json();
       if (data.success && data.questions && data.questions.length > 0) {
-        // 🆕 CREDIT DEDUCTION — only now, once the questions have actually been
-        // served. Deducting before this call meant an upstream failure (e.g.
-        // Gemini returning 503 under load) still cost the student a credit for
-        // questions they never received. Deducting here keeps the anti-abuse
-        // property that matters — the credit is spent the moment questions are
-        // handed over, not when the session is finished — without charging for
-        // failures.
+        // 💎 Already charged by the server before it made these questions;
+        // its answer carries the new balance.
+        if (typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
+
         if (!isLoadMore) {
           sessionUUIDRef.current = activeSessionUUID;
           setSessionUUID(activeSessionUUID);
@@ -734,23 +740,6 @@ const BrainFeed = () => {
           setSubjectSection(labels.subjectSection);
           setSubject(labels.subject);
           setSessionTarget(target);
-        }
-
-        try {
-          const creditResponse = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/deduct-credit`, {
-            method: 'POST',
-            body: JSON.stringify({ sessionUUID: activeSessionUUID, exam: labels.exam, subjectSection: labels.subjectSection, subject: labels.subject })
-          });
-          const creditData = await creditResponse.json();
-          if (creditData.success && typeof creditData.neuxBalance === 'number') {
-            // The only thing keeping this page's badge in sync: push the new
-            // NEUX balance the backend just returned into the shared context —
-            // local state only, no re-fetch.
-            updateNeuxBalance(creditData.neuxBalance);
-          }
-        } catch (creditErr) {
-          // Non-blocking: don't stop the student from practicing over a credit-tracking hiccup.
-          console.warn("Could not deduct BrainFeed credit (non-blocking):", creditErr);
         }
 
         // 🎯 Answer comes bundled upfront now (same trade-off as AI Labs) —
@@ -1710,7 +1699,7 @@ const fullMockCardStyleBF = { background: '#ffffff', padding: '26px', borderRadi
 const indigoIconFrameStyle = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0e7ff', border: '1px solid #c7d2fe' };
 const indigoBadgeStyle = { background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' };
 const indigoActionBtnStyle = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' };
-// Price of one BrainFeed session (charged by /api/brainfeed/deduct-credit).
+// Price of one BrainFeed session (charged by the server in /api/pool/get-questions).
 const BRAINFEED_SESSION_NEUX = 15;
 // Rectangular-with-rounded-corners quota badge (distinct from the fully pill-shaped AI Labs badges, per request)
 const quotaBadgeStyle = { background: '#e0e7ff', color: ACCENT, padding: '8px 18px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '700', whiteSpace: 'nowrap', border: '1px solid #c7d2fe' };

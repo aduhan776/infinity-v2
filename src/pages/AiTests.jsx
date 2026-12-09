@@ -159,26 +159,29 @@ const AiTests = ({ onStartTest }) => {
     updateNeuxBalance
   } = useUserData();
 
-  // 🆕 Charge for a finished generation run. Called only after everything
-  // generated successfully — a run that fails partway through costs nothing.
-  // Counts come from the questions actually produced, and Subjective
-  // questions count double (see the backend route for the reasoning).
-  const chargeForGeneratedTest = async (testId, testTitle, objectiveCount, subjectiveCount) => {
+  // 💎 NEUX are charged by the server itself, before any question is made:
+  // the first get-questions call of a paper reserves the whole paper's
+  // price, every batch takes from that reservation, and saving the finished
+  // test gives back NEUX for any questions that were never delivered.
+  // If generation gives up, this asks the server to release the paper —
+  // the server alone decides how much comes back (all of it if it saw the
+  // failure itself, otherwise only the undelivered questions).
+  const releasePaper = async (testId) => {
     try {
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/deduct-credit`, {
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/release-paper`, {
         method: 'POST',
-        body: JSON.stringify({ testId, testTitle, objectiveCount, subjectiveCount })
+        body: JSON.stringify({ testId })
       });
       const data = await response.json();
-      if (data.success && typeof data.neuxBalance === 'number') {
-        // Local-only update — the backend already charged the account, so the
-        // shared context just takes the authoritative new balance it returned.
-        updateNeuxBalance(data.neuxBalance);
-      }
+      if (typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
     } catch (err) {
-      // Non-blocking: never block the student from using a test they've already been given.
-      console.warn("Could not deduct AI Labs NEUX (non-blocking):", err);
+      console.warn("Could not release the unfinished test (non-blocking):", err);
     }
+  };
+
+  // Every paid get-questions answer carries the server's new balance.
+  const syncBalanceFrom = (data) => {
+    if (data && typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
   };
 
   // 🧭 Persist the generated test server-side as an unattempted placeholder,
@@ -197,6 +200,7 @@ const AiTests = ({ onStartTest }) => {
     if (!data.success) {
       throw new Error(data.error || "Could not save the generated test. Please try again.");
     }
+    syncBalanceFrom(data);
   };
 
   // 🆕 Ask the server whether the whole paper is affordable before building
@@ -226,27 +230,6 @@ const AiTests = ({ onStartTest }) => {
       console.warn("NEUX pre-check failed (non-blocking):", err);
       return true; // get-questions still enforces server-side
     }
-  };
-
-  // 🆕 Counts questions by type across both flat and sectional structures.
-  const countQuestionsByType = (structure) => {
-    let objectiveCount = 0;
-    let subjectiveCount = 0;
-
-    const tally = (list) => {
-      (list || []).forEach(q => {
-        if (q.type === 'Subjective') subjectiveCount += 1;
-        else objectiveCount += 1;
-      });
-    };
-
-    if (Array.isArray(structure.sections)) {
-      structure.sections.forEach(sec => tally(sec.questions));
-    } else {
-      tally(structure.questions_list);
-    }
-
-    return { objectiveCount, subjectiveCount };
   };
 
   // 🆕 Flattens every question id out of a structure, for the placeholder row.
@@ -315,7 +298,7 @@ const AiTests = ({ onStartTest }) => {
   // servedIds is shared across the whole paper (no repeats between batches).
   // Returns { questions, notAvailable }.
   // ======================================================================
-  const fetchMockSectionQuestions = async (sec, sectionNo, sectionTotal, servedIds) => {
+  const fetchMockSectionQuestions = async (sec, sectionNo, sectionTotal, servedIds, paper) => {
     const target = parseInt(sec.qCount);
     const collected = [];
     let calls = 0;
@@ -335,10 +318,12 @@ const AiTests = ({ onStartTest }) => {
           count: batch,
           type: 'Objective',
           origin: 'ailabs',
+          paper,
           excludeIds: servedIds.slice(-600)
         })
       });
       const data = await readJsonResponse(response);
+      syncBalanceFrom(data);
 
       if (data && data.notAvailable) return { questions: [], notAvailable: true };
       if (data && data.insufficientCredits) {
@@ -387,7 +372,7 @@ const AiTests = ({ onStartTest }) => {
   // sections never repeat each other's questions.
   // progressLabel: shown before the question range in the loading message.
   // ======================================================================
-  const fetchPracticeQuestions = async ({ subtopicIds, offSyllabus, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [] }) => {
+  const fetchPracticeQuestions = async ({ subtopicIds, offSyllabus, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [], paper }) => {
     const target = parseInt(count);
     const collected = [];
     let calls = 0;
@@ -407,6 +392,7 @@ const AiTests = ({ onStartTest }) => {
         count: batch,
         type,
         origin: 'ailabs',
+        paper,
         excludeIds: servedIds.slice(-600)
       };
       if (examPatternId) body.examPatternId = examPatternId;
@@ -416,6 +402,7 @@ const AiTests = ({ onStartTest }) => {
         body: JSON.stringify(body)
       });
       const data = await readJsonResponse(response);
+      syncBalanceFrom(data);
 
       if (data && data.insufficientCredits) {
         // The pre-check should normally catch this before any batch runs;
@@ -504,6 +491,7 @@ const AiTests = ({ onStartTest }) => {
     processingRef.current = true; 
     setLoading(true);
     setLoadingMessage("Initializing Project Infinity Mock Pipeline...");
+    let paperRef = null; // set once this paper may have been charged
     
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -537,6 +525,8 @@ const AiTests = ({ onStartTest }) => {
       if (!(await ensureEnoughCredits(plannedObjective, plannedSubjective))) {
         setLoading(false); processingRef.current = false; return;
       }
+      const paper = { ref: generatedTestId, objectiveCount: plannedObjective, subjectiveCount: plannedSubjective, label: finalStructure.title };
+      paperRef = generatedTestId;
 
       if (hasSections) {
         if (sections.length === 0) { alert("Please add at least one section to build the test blueprint."); setLoading(false); processingRef.current = false; return; }
@@ -551,7 +541,7 @@ const AiTests = ({ onStartTest }) => {
           // Standard Mock sections go to the new engine with just the exam
           // pattern + section key; the backend picks subjects, chapters and level.
           if (bp) {
-            const { questions: mockQuestions, notAvailable } = await fetchMockSectionQuestions(sec, secIdx + 1, sections.length, mockServedIds);
+            const { questions: mockQuestions, notAvailable } = await fetchMockSectionQuestions(sec, secIdx + 1, sections.length, mockServedIds, paper);
             if (notAvailable) { skippedSections.push(sec.name); continue; }
             if (mockQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${mockQuestions.length} of ${parseInt(sec.qCount)})`);
             compiledSections.push({
@@ -574,7 +564,8 @@ const AiTests = ({ onStartTest }) => {
             marks: sec.marks,
             neg: sec.neg,
             progressLabel: `Section ${secIdx + 1} of ${sections.length} · ${sec.name}`,
-            servedIds: practiceServedIds
+            servedIds: practiceServedIds,
+            paper
           });
           if (sectionalQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${sectionalQuestions.length} of ${parseInt(sec.qCount)})`);
           compiledSections.push({
@@ -627,7 +618,8 @@ const AiTests = ({ onStartTest }) => {
           count: targetQCount,
           type: fullType,
           marks: fullMarks,
-          neg: fullNeg
+          neg: fullNeg,
+          paper
         });
         if (flatPaperQuestionsList.length < targetQCount) {
           alert(`Only ${flatPaperQuestionsList.length} of ${targetQCount} questions were available for "${fullTopicOption.label}".\n\nYou are only charged for the questions in your test.`);
@@ -650,18 +642,18 @@ const AiTests = ({ onStartTest }) => {
       // if it fails, there is no fallback copy anywhere, so the run has to
       // be treated as failed (and the student not charged) rather than
       // silently producing a test that can never be opened again.
-      const { objectiveCount, subjectiveCount } = countQuestionsByType(finalStructure);
       await saveGeneratedTestToCloud(
         generatedTestId,
         finalStructure.title,
         collectQuestionIds(finalStructure),
         finalStructure
       );
-      await chargeForGeneratedTest(generatedTestId, finalStructure.title, objectiveCount, subjectiveCount);
+      paperRef = null; // saved — the server has settled it
 
       setView('ai-summary');
     } catch (error) {
       console.error("Full Test Compilation Error:", error);
+      if (paperRef) await releasePaper(paperRef);
       alert(`Full Test Compilation Error:\n${error.message}`);
       setCooldown(15);
     } finally {
@@ -698,6 +690,7 @@ const AiTests = ({ onStartTest }) => {
     processingRef.current = true;
     setLoading(true);
     setLoadingMessage("Assembling Drill Tracks Layout...");
+    let paperRef = null; // set once this paper may have been charged
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -706,12 +699,16 @@ const AiTests = ({ onStartTest }) => {
         setLoading(false); processingRef.current = false; return;
       }
 
+      const generatedTestId = "AI-TOPIC-" + Date.now();
+      const drillTitle = `AI Drill: ${topicOption.label} (${topicExam.displayName.trim()})`;
+
       // 💳 Price the drill up front — all questions share one type here.
       const plannedObjective = topicType === 'Subjective' ? 0 : targetQCount;
       const plannedSubjective = topicType === 'Subjective' ? targetQCount : 0;
       if (!(await ensureEnoughCredits(plannedObjective, plannedSubjective))) {
         setLoading(false); processingRef.current = false; return;
       }
+      paperRef = generatedTestId;
 
       const topicQuestionsList = await fetchPracticeQuestions({
         ...practiceTarget(topicOption),
@@ -719,16 +716,16 @@ const AiTests = ({ onStartTest }) => {
         count: targetQCount,
         type: topicType,
         marks: topicMarks,
-        neg: topicNeg
+        neg: topicNeg,
+        paper: { ref: generatedTestId, objectiveCount: plannedObjective, subjectiveCount: plannedSubjective, label: drillTitle }
       });
       if (topicQuestionsList.length < targetQCount) {
         alert(`Only ${topicQuestionsList.length} of ${targetQCount} questions were available for "${topicOption.label}".\n\nYou are only charged for the questions in your test.`);
       }
 
-      const generatedTestId = "AI-TOPIC-" + Date.now();
       const topicStructure = {
         id: generatedTestId,
-        title: `AI Drill: ${topicOption.label} (${topicExam.displayName.trim()})`,
+        title: drillTitle,
         time: targetDuration,
         questions: topicQuestionsList.length,
         hasSectionalTiming: false,
@@ -740,18 +737,18 @@ const AiTests = ({ onStartTest }) => {
 
       // 🧭 Same as the Full Mock path — Supabase is the only persistence,
       // and it must succeed before the student is charged.
-      const { objectiveCount, subjectiveCount } = countQuestionsByType(topicStructure);
       await saveGeneratedTestToCloud(
         generatedTestId,
         topicStructure.title,
         collectQuestionIds(topicStructure),
         topicStructure
       );
-      await chargeForGeneratedTest(generatedTestId, topicStructure.title, objectiveCount, subjectiveCount);
+      paperRef = null; // saved — the server has settled it
 
       setView('ai-summary');
     } catch (error) {
       console.error("AI Generation Error:", error);
+      if (paperRef) await releasePaper(paperRef);
       alert(`AI Topic Test Generation Error:\n${error.message}`);
       setCooldown(15);
     } finally {
