@@ -385,7 +385,7 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
             <b style={sectionTitle}>3. Preview</b>
             <span style={muted}>{items.length} question(s) · {okCount} ready · {blocked} need fixing</span>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
-              <button type="button" style={ghostBtn} disabled={!!busy} onClick={recheck}>Re-check</button>
+              <button type="button" style={ghostBtn} disabled={!!busy} onClick={() => recheck()}>Re-check</button>
               <button type="button" style={ghostBtn} disabled={!!busy} onClick={() => { setItems([]); setNotes(''); }}>Clear all</button>
               <button type="button" style={primaryBtn} disabled={!!busy || !okCount} onClick={save}>Save {okCount} ready</button>
             </div>
