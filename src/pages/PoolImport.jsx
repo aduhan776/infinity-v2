@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { authFetch } from '../utils/apiClient';
 import PoolQuestionCard from '../components/PoolQuestionCard';
+import FocusTagsEditor from '../components/FocusTagsEditor';
 import {
   GEMINI_MODELS, MAX_INLINE_FILE_BYTES, extractQuestions, getSavedKey, getSavedModel,
   getTodayUsage, saveKey, saveModel, testKey
@@ -78,6 +79,15 @@ export default function PoolImport() {
     return m;
   }, [subjects]);
 
+  // A chapter's tags were saved: update the local copy used by the pickers,
+  // the Gemini prompt and the preview.
+  const onTagsSaved = (chapterId, tags) => {
+    setSubjects(prev => prev.map(s => ({
+      ...s,
+      chapters: s.chapters.map(c => (c.id === chapterId ? { ...c, focusTags: tags } : c))
+    })));
+  };
+
   const saveKeyNow = async () => {
     const k = keyDraft.trim();
     if (!k) return;
@@ -128,7 +138,7 @@ export default function PoolImport() {
 
       {tab === 'import'
         ? <ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
-            geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} />
+            geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} />
         : <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
     </div>
   );
@@ -184,7 +194,7 @@ function ChapterPicker({ subjects, chapterById, counts, mainTarget, subject, set
 }
 
 // ======================================================================
-function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, geminiKey, model, onUsage }) {
+function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, geminiKey, model, onUsage, onTagsSaved }) {
   const [subject, setSubject] = useState('');
   const [chapterId, setChapterId] = useState('');
   const [level, setLevel] = useState(1);
@@ -347,6 +357,11 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
         <b style={sectionTitle}>1. Chapter</b>
         <ChapterPicker subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget}
           subject={subject} setSubject={setSubject} chapterId={chapterId} setChapterId={pickChapter} level={level} setLevel={pickLevel} />
+        {chapter && (
+          <FocusTagsEditor key={chapter.id} chapter={chapter}
+            questionsInChapter={chapter.levels.reduce((n, l) => { const c = counts.get(`${chapter.id}:${l}`); return n + (c ? c.main + c.reserve : 0); }, 0)}
+            onSaved={(tags) => { onTagsSaved(chapter.id, tags); if (items.length) recheck({ ...chapter, focusTags: tags }, level); }} />
+        )}
       </div>
 
       <div style={{ ...panel, opacity: ready ? 1 : 0.55 }}>
