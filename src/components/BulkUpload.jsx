@@ -12,6 +12,7 @@ import { ghostBtn, linkBtn, muted, notice, off, panel, pill, primaryBtn, section
 // added here, never removed: removing one would strip it from old questions.
 
 const MAX_TAGS = 12;
+const MAX_TAG_CHARS = 100; // same limit as the backend
 const mergeTags = (saved, extra) => [...new Set([...(saved || []), ...extra])];
 
 export default function BulkUpload({ chapterById, counts, mainTarget, reloadCounts, onTagsSaved, onDownload }) {
@@ -40,7 +41,10 @@ export default function BulkUpload({ chapterById, counts, mainTarget, reloadCoun
     try {
       const list = parseCheckedFile(await file.text(), chapterById).map((c, i) => {
         const tags = mergeTags(chapterById.get(c.id)?.focusTags, c.focusTags);
-        const tagError = !c.error && tags.length > MAX_TAGS ? `Would have ${tags.length} tags with the ones already saved; at most ${MAX_TAGS} are allowed.` : '';
+        const longTag = tags.find(t => t.length > MAX_TAG_CHARS);
+        let tagError = '';
+        if (!c.error && longTag) tagError = `Tag "${longTag}" has ${longTag.length} characters; at most ${MAX_TAG_CHARS} are allowed.`;
+        else if (!c.error && tags.length > MAX_TAGS) tagError = `Would have ${tags.length} tags with the ones already saved; at most ${MAX_TAGS} are allowed.`;
         return { ...c, uid: `c${i}`, error: c.error || tagError, items: c.questions.map(newItem), saved: 0, failed: '' };
       });
       setChapters(list);
