@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { authFetch } from '../utils/apiClient';
 import PoolQuestionCard from '../components/PoolQuestionCard';
+import PoolItemSections from '../components/PoolItemSections';
+import BulkUpload from '../components/BulkUpload';
 import FocusTagsEditor from '../components/FocusTagsEditor';
 import {
   GEMINI_MODELS, MAX_INLINE_FILE_BYTES, extractQuestions, getSavedKey, getSavedModel,
   getTodayUsage, saveKey, saveModel, testKey
 } from '../utils/geminiBrowser';
+import { applyDecision, checkItems, newItem, readJson, saveItems, summarise, undoDecision } from '../utils/poolImportApi';
 import { SAMPLE_CSV, SAMPLE_JSON, parseQuestionsCsv, parseQuestionsJson } from '../utils/questionParsers';
 
 // --- 🗂️ POOL IMPORT (admins only) ---
@@ -16,23 +19,16 @@ import { SAMPLE_CSV, SAMPLE_JSON, parseQuestionsCsv, parseQuestionsJson } from '
 //      own format are read directly, no Gemini call.
 //   3. Preview: server checks every question (missing answer, not 4 options,
 //      duplicates…) and says whether it lands in main or reserve. Edit / remove.
+//      Similar questions are shown in pairs and the admin decides by hand.
 //   4. Save → backend saves the clean ones; skipped ones stay to be fixed.
-// Second tab: review the Gemini-made questions students were served.
+// First tab ("Upload checked file"): one JSON file with many chapters.
+// Last tab: review the Gemini-made questions students were served.
 // The backend checks is_admin itself on every call; hiding this page from
 // students is only for tidiness.
 
 const API = import.meta.env.VITE_API_BASE_URL;
-const SAVE_CHUNK = 100;
-let uidSeq = 0;
-const newUid = () => `q${Date.now()}_${uidSeq++}`;
 
 const GEMINI_FILE_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
-
-async function readJson(res) {
-  let body = null; try { body = await res.json(); } catch { /* ignore */ }
-  if (!res.ok || body?.success === false) throw new Error(body?.error || `Request failed (${res.status}).`);
-  return body;
-}
 
 function downloadText(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -42,7 +38,7 @@ function downloadText(name, text, type) {
 }
 
 export default function PoolImport() {
-  const [tab, setTab] = useState('import');
+  const [tab, setTab] = useState('bulk');
 
   // Gemini key (this browser only)
   const [key, setKey] = useState(getSavedKey());
@@ -109,8 +105,8 @@ export default function PoolImport() {
         <p style={muted}>Admins only. Questions go into the shared pool: {mainTarget} main per chapter + level, the rest into reserve.</p>
       </div>
 
-      {/* Gemini key */}
-      <div style={panel}>
+      {/* Gemini key — only the single-chapter tab uses Gemini */}
+      {tab === 'import' && <div style={panel}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <b style={{ color: '#0f172a' }}>Your Gemini key</b>
           <span style={key ? pillOk : pillOff}>{key ? `Saved (…${key.slice(-4)})` : 'Not added'}</span>
@@ -127,19 +123,21 @@ export default function PoolImport() {
           </select>
         </div>
         {keyStatus && <div style={{ ...notice(keyStatus.ok), marginTop: '10px' }}>{keyStatus.text}</div>}
-      </div>
+      </div>}
 
       <div style={tabRow}>
+        <button type="button" style={tab === 'bulk' ? tabOn : tabOff} onClick={() => setTab('bulk')}>Upload checked file</button>
         <button type="button" style={tab === 'import' ? tabOn : tabOff} onClick={() => setTab('import')}>Import questions</button>
         <button type="button" style={tab === 'review' ? tabOn : tabOff} onClick={() => setTab('review')}>Review Gemini questions</button>
       </div>
 
       {loadError && <div style={notice(false)}>{loadError}</div>}
 
-      {tab === 'import'
-        ? <ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
-            geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} />
-        : <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
+      {/* Both upload tabs stay mounted, so switching tabs does not lose an upload. */}
+      <div style={{ display: tab === 'bulk' ? 'block' : 'none' }}><BulkUpload chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts} onTagsSaved={onTagsSaved} onDownload={downloadText} /></div>
+      <div style={{ display: tab === 'import' ? 'block' : 'none' }}><ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
+            geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} /></div>
+      {tab === 'review' && <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
     </div>
   );
 }
@@ -206,36 +204,26 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
   const [rangeHint, setRangeHint] = useState('');
   const fileRef = useRef(null);
 
-  const [items, setItems] = useState([]); // { uid, q, check: {ok, tier, errors, warnings} | null }
+  const [items, setItems] = useState([]); // see utils/poolImportApi.js
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState(null); // { ok, text }
 
   const ready = !!chapter;
 
-  const runCheck = useCallback(async (list, chap = chapter, lvl = level) => {
-    if (!chap || !list.length) return list;
-    const out = [];
-    for (let i = 0; i < list.length; i += SAVE_CHUNK) {
-      const part = list.slice(i, i + SAVE_CHUNK);
-      const body = await readJson(await authFetch(`${API}/api/admin/pool/check`, {
-        method: 'POST',
-        body: JSON.stringify({ subtopicId: chap.id, level: lvl, questions: part.map(it => it.q) })
-      }));
-      part.forEach((it, j) => {
-        const r = body.results[j];
-        out.push({ ...it, q: { ...r.question, hasFigure: it.q.hasFigure, sourceNumber: it.q.sourceNumber }, check: { ok: r.ok, tier: r.tier, errors: r.errors, warnings: r.warnings } });
-      });
-    }
-    // Tier preview is per chunk; recompute across the whole list.
-    const before = counts.get(`${chap.id}:${lvl}`)?.main || 0;
-    let slot = before;
-    return out.map(it => {
-      if (!it.check.ok) return it;
-      slot += 1;
-      return { ...it, check: { ...it.check, tier: slot <= mainTarget ? 'main' : 'reserve' } };
-    });
-  }, [chapter, level, counts, mainTarget]);
+  const ctxFor = (chap, lvl) => ({
+    chapterId: chap.id, level: lvl, focusTags: chap.focusTags || [],
+    mainBefore: counts.get(`${chap.id}:${lvl}`)?.main || 0, mainTarget
+  });
+  const runCheck = (list, chap = chapter, lvl = level) => (!chap || !list.length ? list : checkItems(list, ctxFor(chap, lvl)));
+
+  // After a decision, undo, edit or remove: one answer can settle other pairs.
+  const update = async (list) => {
+    setItems(list); setBusy('Checking…'); setMessage(null);
+    try { setItems(await runCheck(list)); }
+    catch (e) { setMessage({ ok: false, text: e.message }); }
+    finally { setBusy(''); }
+  };
 
   const recheck = async (chap = chapter, lvl = level) => {
     if (!items.length || !chap) return;
@@ -257,7 +245,7 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
   const pickLevel = (lvl) => { setLevel(lvl); recheck(chapter, lvl); };
 
   const addQuestions = async (questions, note = '') => {
-    const fresh = questions.map(q => ({ uid: newUid(), q, check: null }));
+    const fresh = questions.map(newItem);
     const all = [...items, ...fresh];
     setNotes(note);
     setItems(all);
@@ -320,36 +308,23 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
   const save = async () => {
     if (!chapter || !items.length) return;
     setBusy('Saving…'); setMessage(null);
-    let saved = 0, toMain = 0, toReserve = 0;
-    const savedUids = new Set();
-    const skippedByUid = new Map();
     try {
-      for (let i = 0; i < items.length; i += SAVE_CHUNK) {
-        const part = items.slice(i, i + SAVE_CHUNK);
-        const body = await readJson(await authFetch(`${API}/api/admin/pool/import`, {
-          method: 'POST',
-          body: JSON.stringify({ subtopicId: chapter.id, level, questions: part.map(it => it.q) })
-        }));
-        saved += body.saved; toMain += body.toMain; toReserve += body.toReserve;
-        (body.savedIndexes || []).forEach(idx => savedUids.add(part[idx].uid));
-        (body.skipped || []).forEach(s => skippedByUid.set(part[s.index].uid, s.errors));
-      }
-      const left = items.filter(it => !savedUids.has(it.uid)).map(it => (
-        skippedByUid.has(it.uid) ? { ...it, check: { ok: false, tier: null, errors: skippedByUid.get(it.uid), warnings: it.check?.warnings || [] } } : it
-      ));
+      const { left, totals, error } = await saveItems(items, ctxFor(chapter, level));
       setItems(left);
-      await reloadCounts();
-      setMessage({ ok: saved > 0, text: `Saved ${saved} (main ${toMain}, reserve ${toReserve}).${left.length ? ` ${left.length} not saved — fix them below or remove.` : ''}` });
-    } catch (e) {
-      setMessage({ ok: false, text: `${e.message}${saved ? ` (${saved} were saved before the error)` : ''}` });
       await reloadCounts().catch(() => {});
+      if (error) throw new Error(`${error.message}${totals.saved ? ` (${totals.saved} were saved before the error)` : ''}`);
+      const s = summarise(left);
+      const open = s.decide + s.error + s.unchecked;
+      setMessage({ ok: totals.saved > 0, text: `Saved ${totals.saved} (main ${totals.toMain}, reserve ${totals.toReserve}).${totals.replaced ? ` ${totals.replaced} old one(s) replaced.` : ''}${open ? ` ${open} not saved — fix or decide them below.` : ''}` });
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
     } finally {
       setBusy('');
     }
   };
 
-  const okCount = items.filter(it => it.check?.ok).length;
-  const blocked = items.filter(it => it.check && !it.check.ok).length;
+  const sum = summarise(items);
+  const okCount = sum.ok;
 
   return (
     <div style={{ display: 'grid', gap: '14px' }}>
@@ -398,29 +373,19 @@ function ImportTab({ subjects, chapterById, counts, mainTarget, reloadCounts, ge
         <div style={panel}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
             <b style={sectionTitle}>3. Preview</b>
-            <span style={muted}>{items.length} question(s) · {okCount} ready · {blocked} need fixing</span>
+            <span style={muted}>{items.length} question(s) · {okCount} ready · {sum.decide} to decide · {sum.skip} skipped · {sum.error} need fixing</span>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
               <button type="button" style={ghostBtn} disabled={!!busy} onClick={() => recheck()}>Re-check</button>
               <button type="button" style={ghostBtn} disabled={!!busy} onClick={() => { setItems([]); setNotes(''); }}>Clear all</button>
               <button type="button" style={primaryBtn} disabled={!!busy || !okCount} onClick={save}>Save {okCount} ready</button>
             </div>
           </div>
-          <div style={{ display: 'grid', gap: '10px' }}>
-            {items.map((it, i) => {
-              const issues = [
-                ...(it.check?.errors || []).map(e => ({ ...e, level: 'error' })),
-                ...(it.check?.warnings || []).map(w => ({ ...w, level: 'warning' }))
-              ];
-              return (
-                <PoolQuestionCard key={it.uid} index={i} q={it.q} focusTags={chapter?.focusTags || []}
-                  badge={it.check ? (it.check.ok ? `→ ${it.check.tier}` : 'not saved') : 'not checked'}
-                  issues={issues}
-                  onSave={(q) => setItems(prev => prev.map(x => x.uid === it.uid ? { ...x, q, check: null } : x))}
-                  onRemove={() => setItems(prev => prev.filter(x => x.uid !== it.uid))} />
-              );
-            })}
-          </div>
-          <p style={{ ...muted, marginTop: '10px' }}>Edited questions show "not checked" — press Re-check (Save also checks again).</p>
+          <PoolItemSections items={items} focusTags={chapter?.focusTags || []} busy={!!busy}
+            onDecide={(uid, m, choice) => update(applyDecision(items, uid, m, choice))}
+            onUndo={(uid) => update(undoDecision(items, uid))}
+            onEdit={(uid, q) => update(items.map(x => (x.uid === uid ? { ...x, q, decisions: {}, check: null } : x)))}
+            onRemove={(uid) => update(items.filter(x => x.uid !== uid))} />
+          <p style={{ ...muted, marginTop: '10px' }}>Save checks everything once more before saving.</p>
         </div>
       )}
     </div>
@@ -529,7 +494,7 @@ const dangerBtn = { ...primaryBtn, background: '#dc2626' };
 const linkBtn = { border: 'none', background: 'none', color: ACCENT, fontWeight: 800, cursor: 'pointer', padding: 0, fontSize: 'inherit' };
 const pillOk = { fontSize: '0.75rem', fontWeight: 800, color: '#047857', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '999px', padding: '2px 10px' };
 const pillOff = { ...pillOk, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a' };
-const tabRow = { display: 'flex', gap: '8px', margin: '16px 0 12px' };
+const tabRow = { display: 'flex', flexWrap: 'wrap', gap: '8px', margin: '16px 0 12px' };
 const tabRowSmall = { display: 'flex', gap: '6px', marginBottom: '10px' };
 const tabOn = { border: 'none', background: '#0f172a', color: '#fff', borderRadius: '10px', padding: '9px 16px', fontWeight: 800, fontSize: '0.88rem', cursor: 'pointer' };
 const tabOff = { ...tabOn, background: '#f1f5f9', color: '#334155' };

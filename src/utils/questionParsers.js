@@ -48,9 +48,53 @@ function toQuestion(row) {
 export function parseQuestionsJson(text) {
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('This is not valid JSON.'); }
+  if (Array.isArray(data?.chapters)) throw new Error('This file has many chapters. Use the "Upload checked file" tab.');
   const list = Array.isArray(data) ? data : data?.questions;
   if (!Array.isArray(list)) throw new Error('JSON must be a list of questions (or { "questions": [...] }).');
   return list.map(toQuestion);
+}
+
+// Checked file: ONE JSON file with MANY chapters ("Upload checked file" tab).
+//   { "note": "gemini_pro_claude_checked", "chapters": [
+//     { "id": 50, "chapter": "Making of the Constitution", "level": 1,
+//       "count": 50, "focusTags": ["..."], "questions": [ …same as above… ] } ] }
+// "chapter" must be the name of chapter "id" and "count" the number of
+// questions: both catch a wrong id or a cut-off file before anything is saved.
+// Returns one entry per chapter; entry.error is set when it can't be used.
+const MAX_PER_CHAPTER = 200;
+const sameName = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+
+export function parseCheckedFile(text, chapterById) {
+  let data;
+  try { data = JSON.parse(text.replace(/^\uFEFF/, '')); }
+  catch { throw new Error('This file is broken or incomplete (not valid JSON). Nothing was read.'); }
+  if (!Array.isArray(data?.chapters) || !data.chapters.length) {
+    throw new Error('This file has no "chapters" list. For a single chapter, use the "Import questions" tab.');
+  }
+  const seen = new Set();
+  return data.chapters.map(c => {
+    const id = Number(c?.id);
+    const level = Number(c?.level);
+    const list = Array.isArray(c?.questions) ? c.questions : [];
+    const info = chapterById.get(id);
+    const key = `${id}:${level}`;
+    let error = '';
+    if (!info) error = `Chapter ID ${c?.id ?? '(missing)'} is not in the pool's chapter list.`;
+    else if (!sameName(c.chapter, info.subtopic)) error = `ID ${id} is "${info.subtopic}", but the file says "${c.chapter ?? '(no name)'}".`;
+    else if (!info.levels.includes(level)) error = `This chapter is not used at level ${c?.level ?? '(missing)'}.`;
+    else if (seen.has(key)) error = 'This chapter and level is in the file twice. Only the first one is used.';
+    else if (!list.length) error = 'No questions for this chapter in the file.';
+    else if (list.length > MAX_PER_CHAPTER) error = `At most ${MAX_PER_CHAPTER} questions per chapter in one file.`;
+    else if (c.count !== undefined && Number(c.count) !== list.length) error = `The file should have ${c.count} questions here but has ${list.length}.`;
+    seen.add(key);
+    return {
+      id, level, error,
+      name: String(c?.chapter ?? ''),
+      originNote: String(data.note ?? ''),
+      focusTags: [...new Set((Array.isArray(c?.focusTags) ? c.focusTags : []).map(t => String(t ?? '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean))],
+      questions: list.map(q => toQuestion(q && typeof q === 'object' ? q : {}))
+    };
+  });
 }
 
 // Small RFC-4180 CSV reader (quotes, commas and new lines inside quotes).
@@ -95,3 +139,12 @@ export const SAMPLE_JSON = JSON.stringify([
   { question: 'Volume of a cube of side $3$ cm is:', options: ['9', '27', '18', '81'], answer: 'B', explanation: '$3^3 = 27$', tags: ['cube'] },
   { question: 'How many edges does a cube have?', options: ['8', '12', '6', '10'], answer: 'B', explanation: 'A cube has 12 edges.', tags: ['cube'] }
 ], null, 2);
+
+export const SAMPLE_CHECKED_FILE = JSON.stringify({
+  note: 'gemini_pro_claude_checked',
+  chapters: [
+    { id: 50, chapter: 'Making of the Constitution', level: 1, count: 1, focusTags: ['constituent assembly'], questions: [
+      { question: 'Who was the Constitutional Adviser to the Constituent Assembly of India?', options: ['K. M. Munshi', 'B. N. Rau', 'Alladi Krishnaswamy Ayyar', 'H. V. R. Iengar'], answer: 'B', explanation: 'B. N. Rau was the Constitutional Adviser and prepared the first draft.', tags: ['constituent assembly'] }
+    ] }
+  ]
+}, null, 2);
