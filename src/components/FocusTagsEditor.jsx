@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { authFetch } from '../utils/apiClient';
+import { MAX_FOCUS_TAGS } from '../utils/poolImportApi';
 import FOCUS_TAG_SUGGESTIONS from '../data/focusTagSuggestions';
 
 // "Chapter tags" box on the Pool Import page (admins only).
@@ -26,7 +27,7 @@ export default function FocusTagsEditor({ chapter, questionsInChapter, onSaved }
   const add = (raw) => {
     const t = norm(raw);
     if (!t || draft.includes(t)) return;
-    if (draft.length >= 12) { setMessage({ ok: false, text: 'At most 12 tags per chapter.' }); return; }
+    if (draft.length >= MAX_FOCUS_TAGS) { setMessage({ ok: false, text: `At most ${MAX_FOCUS_TAGS} tags per chapter.` }); return; }
     setDraft([...draft, t]);
   };
 
@@ -68,7 +69,7 @@ export default function FocusTagsEditor({ chapter, questionsInChapter, onSaved }
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' }}>
           <span style={muted}>Suggested:</span>
           {suggestions.map(t => <button key={t} type="button" style={chipSuggest} onClick={() => add(t)}>+ {t}</button>)}
-          {suggestions.length > 1 && <button type="button" style={linkBtn} onClick={() => setDraft([...draft, ...suggestions].slice(0, 12))}>Add all</button>}
+          {suggestions.length > 1 && <button type="button" style={linkBtn} onClick={() => setDraft([...draft, ...suggestions].slice(0, MAX_FOCUS_TAGS))}>Add all</button>}
         </div>
       )}
 

@@ -13,6 +13,7 @@ import { authFetch } from './apiClient';
 
 const API = import.meta.env.VITE_API_BASE_URL;
 const CHUNK = 200; // must not be above MAX_IMPORT_BATCH in the backend
+export const MAX_FOCUS_TAGS = 30; // tags per chapter, same limit as the backend
 
 let uidSeq = 0;
 export const newItem = (q) => ({ uid: `q${Date.now()}_${uidSeq++}`, q, decisions: {}, dropped: null, check: null });
