@@ -9,6 +9,8 @@ import ExamPicker from '../components/ExamPicker';
 import TopicMatcher from '../components/TopicMatcher';
 import { practiceTarget } from '../utils/practiceTarget';
 import SubjectPicker from '../components/SubjectPicker';
+import { ReportButton, ReportDialog } from '../components/ReportQuestion';
+import useQuestionReports from '../hooks/useQuestionReports';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
@@ -266,6 +268,8 @@ const BrainFeed = () => {
   const lastQuestionTimerRef = useRef(null);
   const awaitingCompletionRef = useRef(false);
   const pendingCompletionDataRef = useRef(null);
+  const reports = useQuestionReports(isFeedActive); // 🚩 report window + which questions are already reported
+  const isReportOpen = !!reports.target;
   const pendingLedgerWritesRef = useRef([]); // tracks in-flight submit-attempt promises, so Load More can wait for them to land before re-querying the ledger
 
   // --- 🆕 BEST-EFFORT SAVE ON TAB CLOSE / BACKGROUNDING ---
@@ -519,6 +523,15 @@ const BrainFeed = () => {
     setShowEndModal(true);
   };
 
+  // 🚩 The report window on the last card stops those 7 seconds, so the summary
+  // never opens on top of it. They start again once the window is closed.
+  useEffect(() => {
+    if (!awaitingCompletionRef.current) return;
+    clearTimeout(lastQuestionTimerRef.current);
+    if (!isReportOpen) lastQuestionTimerRef.current = setTimeout(() => finishMobileSession(), 7000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReportOpen]);
+
   // --- 📱 MOBILE: once the scroll has settled on a new card, sync currentIdx to it.
   // 🐛 FIX: the touchmove guard below only catches forward swipes it sees live —
   // a fast/hard flick can trigger native momentum scrolling that continues
@@ -626,7 +639,7 @@ const BrainFeed = () => {
   }, [isFeedActive]);
 
   useEffect(() => {
-    if (!isFeedActive || showEndModal || showExitWarning || loading) return;
+    if (!isFeedActive || showEndModal || showExitWarning || loading || isReportOpen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -638,7 +651,7 @@ const BrainFeed = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFeedActive, currentIdx, selectedAnswers, questions, showEndModal, showExitWarning, loading]);
+  }, [isFeedActive, currentIdx, selectedAnswers, questions, showEndModal, showExitWarning, loading, isReportOpen]);
 
   const fetchBrainFeedPacket = async (isLoadMore = false) => {
     // Fresh session: built from the form. Load More: the running session's
@@ -1215,13 +1228,25 @@ const BrainFeed = () => {
                         <div style={qHeaderRow}>
                           <span style={qTypeLabel}>Practice</span>
                           
-                          <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
+                          <div style={{ display: 'flex', gap: isMobile ? '8px' : '14px', alignItems: 'center' }}>
                             {itemChoice !== undefined && (
                               <span style={{ ...statusIndicator, color: !resultData ? '#94a3b8' : (resultData.isCorrect ? '#10b981' : '#f43f5e') }}>
                                 {!resultData ? 'Checking...' : (resultData.isCorrect ? 'Correct' : 'Incorrect')}
                               </span>
                             )}
                             
+                            <ReportButton
+                              compact={isMobile}
+                              reported={reports.isReported(q.id)}
+                              onClick={() => reports.open({
+                                key: q.id,
+                                questionId: q.id,
+                                from: 'brainfeed',
+                                canReportAnswer: itemChoice !== undefined, // the answer shows only after answering
+                                hasOptions: true
+                              })}
+                            />
+
                             <button
                               onClick={handleSaveToLibrary}
                               disabled={itemChoice === undefined || savedStatus[idx]}
@@ -1426,6 +1451,8 @@ const BrainFeed = () => {
             </div>
           </div>
         )}
+
+        {reports.target && <ReportDialog target={reports.target} onClose={reports.close} onReported={reports.markReported} />}
 
         {alertModal}
       </div>

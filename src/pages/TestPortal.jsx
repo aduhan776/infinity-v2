@@ -6,6 +6,9 @@ import LatexText from '../components/LatexText';
 import { QRCodeCanvas } from 'qrcode.react';
 import { saveToLocalStore, deleteFromLocalStore, getFromLocalStore } from '../utils/localDb';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
+import { ReportButton, ReportDialog } from '../components/ReportQuestion';
+import useQuestionReports from '../hooks/useQuestionReports';
+import { reportKey } from '../utils/questionReports';
 
 // --- 📱 MOBILE BREAKPOINT DETECTION ---
 const useIsMobile = (breakpoint = 768) => {
@@ -331,6 +334,10 @@ const TestPortal = ({ testData, onExit }) => {
     const innerId = registerOverlay(() => setIsPaused(true));
     return () => unregisterOverlay(innerId);
   }, [isPaused, isResolving, resolveError]);
+
+  // 🚩 Report window for the current question + which ones are already reported.
+  // It shuts itself when the test is being submitted (time over).
+  const reports = useQuestionReports(!isResolving && !resolveError, isSubmitting);
 
   // --- 📱 MOBILE UI STATES ---
   const isMobile = useIsMobile();
@@ -1536,6 +1543,30 @@ const TestPortal = ({ testData, onExit }) => {
     }
   };
 
+  // Flag button for the question on screen. The window keeps the question it was
+  // opened for, even if a section ends and the portal moves on meanwhile.
+  const renderReportButton = () => {
+    const q = questions[currentQ];
+    if (!q) return null;
+    const key = reportKey(q.id, data.id, currentQ + 1);
+    return (
+      <ReportButton
+        compact={isMobile}
+        reported={reports.isReported(key)}
+        onClick={() => reports.open({
+          key,
+          questionId: q.id,
+          testId: data.id,
+          questionNo: currentQ + 1,
+          from: 'testportal',
+          canReportAnswer: false, // answers are never shown during a test
+          hasOptions: q.type === 'Objective',
+          hint: 'Your test timer keeps running.'
+        })}
+      />
+    );
+  };
+
   const attemptedCount = questions.filter((_, i) => isAttempted(i)).length;
 
   // Single source of truth for a palette pellet's colors, used by both the
@@ -1673,6 +1704,7 @@ const TestPortal = ({ testData, onExit }) => {
               <div style={styles.mobileStopwatch}>🕒 {formatTime(qStopwatch)}</div>
               <div style={{flex:1}}></div>
               <div style={{fontSize:'0.75rem', color:'#94a3b8', fontWeight:'700'}}>{currentQ + 1} / {questions.length}</div>
+              {renderReportButton()}
             </div>
           ) : (
             <div style={styles.controlCenterFrame}>
@@ -1683,6 +1715,7 @@ const TestPortal = ({ testData, onExit }) => {
                     <span style={{color:'#22c55e'}}>Weight: {questions[currentQ].marks}</span>
                     <span style={{color:'#ef4444'}}>Penalty: {questions[currentQ].neg}</span>
                     <span style={{color:'#64748b', background:'#f1f5f9', padding:'2px 8px', borderRadius:'4px'}}>{questions[currentQ].type}</span>
+                    {renderReportButton()}
                   </div>
                 )}
               </div>
@@ -1999,6 +2032,8 @@ const TestPortal = ({ testData, onExit }) => {
       {qrError && !qrOpen && (
         <div style={styles.qrErrorToast}>{qrError}</div>
       )}
+
+      {reports.target && <ReportDialog target={reports.target} onClose={reports.close} onReported={reports.markReported} />}
     </div>
   );
 };
@@ -2016,7 +2051,7 @@ const styles = {
   controlCenterFrame: { background: '#fcfdfe', borderBottom: '1px solid #e2e8f0', padding: '15px 40px', flexShrink: 0, position: 'sticky', top: 0, zIndex: 20 }, 
   qInfoLine: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }, 
   qBadge: { fontWeight:'800', color:'#6366f1', fontSize:'0.9rem' }, 
-  marksGroup: { display:'flex', gap:'15px', fontWeight:'800', fontSize:'0.75rem' }, 
+  marksGroup: { display:'flex', alignItems:'center', gap:'15px', fontWeight:'800', fontSize:'0.75rem' }, 
   buttonActionLine: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' }, 
   leftActions: { display: 'flex', gap: '10px', alignItems: 'center' }, 
   stopwatchBadge: { background: '#f0f9ff', color: '#0369a1', padding: '6px 12px', borderRadius: '8px', fontWeight: '800', fontSize: '0.85rem', border: '1px solid #bae6fd' }, 

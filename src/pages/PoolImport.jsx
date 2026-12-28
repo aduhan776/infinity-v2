@@ -4,6 +4,7 @@ import PoolQuestionCard from '../components/PoolQuestionCard';
 import PoolItemSections from '../components/PoolItemSections';
 import BulkUpload from '../components/BulkUpload';
 import FocusTagsEditor from '../components/FocusTagsEditor';
+import ReportedQuestions from '../components/ReportedQuestions';
 import {
   GEMINI_MODELS, MAX_INLINE_FILE_BYTES, extractQuestions, getSavedKey, getSavedModel,
   getTodayUsage, saveKey, saveModel, testKey
@@ -22,7 +23,8 @@ import { SAMPLE_CSV, SAMPLE_JSON, parseQuestionsCsv, parseQuestionsJson } from '
 //      Similar questions are shown in pairs and the admin decides by hand.
 //   4. Save → backend saves the clean ones; skipped ones stay to be fixed.
 // First tab ("Upload checked file"): one JSON file with many chapters.
-// Last tab: review the Gemini-made questions students were served.
+// "Review Gemini questions": check the Gemini-made questions students were served.
+// "Reported": questions students reported (BrainFeed, AI Labs, Test Series).
 // The backend checks is_admin itself on every call; hiding this page from
 // students is only for tidiness.
 
@@ -52,6 +54,7 @@ export default function PoolImport() {
   const [counts, setCounts] = useState(new Map());
   const [mainTarget, setMainTarget] = useState(50);
   const [loadError, setLoadError] = useState('');
+  const [reportedTotal, setReportedTotal] = useState(null); // number on the "Reported" tab, null = not loaded
 
   const loadCounts = useCallback(async () => {
     const body = await readJson(await authFetch(`${API}/api/admin/pool/counts`));
@@ -68,6 +71,12 @@ export default function PoolImport() {
       } catch (e) { setLoadError(e.message); }
     })();
   }, [loadCounts]);
+
+  useEffect(() => {
+    authFetch(`${API}/api/admin/question-reports/count`).then(readJson)
+      .then(body => setReportedTotal(body.total))
+      .catch(() => { /* only the number on the tab is missing; the tab itself shows the error */ });
+  }, []);
 
   const chapterById = useMemo(() => {
     const m = new Map();
@@ -129,6 +138,7 @@ export default function PoolImport() {
         <button type="button" style={tab === 'bulk' ? tabOn : tabOff} onClick={() => setTab('bulk')}>Upload checked file</button>
         <button type="button" style={tab === 'import' ? tabOn : tabOff} onClick={() => setTab('import')}>Import questions</button>
         <button type="button" style={tab === 'review' ? tabOn : tabOff} onClick={() => setTab('review')}>Review Gemini questions</button>
+        <button type="button" style={tab === 'reported' ? tabOn : tabOff} onClick={() => setTab('reported')}>Reported{reportedTotal ? ` (${reportedTotal})` : ''}</button>
       </div>
 
       {loadError && <div style={notice(false)}>{loadError}</div>}
@@ -138,6 +148,7 @@ export default function PoolImport() {
       <div style={{ display: tab === 'import' ? 'block' : 'none' }}><ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
             geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} /></div>
       {tab === 'review' && <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
+      {tab === 'reported' && <ReportedQuestions onTotal={setReportedTotal} reloadCounts={loadCounts} />}
     </div>
   );
 }

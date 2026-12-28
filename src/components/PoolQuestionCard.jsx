@@ -12,6 +12,8 @@ import LatexText from './LatexText';
 //   actions: React nodes shown in the action row (view mode)
 //   onSave(updated): called from edit mode; omit to hide the Edit button
 //   startEditing: open in edit mode
+//   waitForSave: onSave returns a promise; while it runs the edit form stays
+//                open, and if it gives false nothing typed is lost
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
@@ -21,15 +23,22 @@ function makeDraft(q) {
   return { ...q, options, tags: [...(q.tags || [])] };
 }
 
-export default function PoolQuestionCard({ index, q, focusTags = [], badge, issues = [], footer, actions, onSave, onRemove, startEditing = false, saveLabel = 'Done' }) {
+export default function PoolQuestionCard({ index, q, focusTags = [], badge, issues = [], footer, actions, onSave, onRemove, startEditing = false, saveLabel = 'Done', waitForSave = false }) {
   const [editing, setEditing] = useState(startEditing);
   const [draft, setDraft] = useState(() => (startEditing ? makeDraft(q) : null));
+  const [saving, setSaving] = useState(false);
 
   const beginEdit = () => { setDraft(makeDraft(q)); setEditing(true); };
-  const finishEdit = () => {
+  const finishEdit = async () => {
     // Options 5+ are kept only if filled in; the first 4 always stay.
     const options = draft.options.map(o => o.trim()).filter((o, i) => i < 4 || o !== '');
-    onSave?.({ ...draft, options });
+    const result = onSave?.({ ...draft, options });
+    if (waitForSave) {
+      setSaving(true);
+      const saved = await result;
+      setSaving(false);
+      if (saved === false) return;
+    }
     setEditing(false);
     setDraft(null);
   };
@@ -65,7 +74,7 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
               </div>
             ))}
           </div>
-          {q.correctOptionIndex === null || q.correctOptionIndex === undefined ? (
+          {q.type !== 'Subjective' && (q.correctOptionIndex === null || q.correctOptionIndex === undefined) ? (
             <div style={{ ...warnChip, display: 'inline-block', marginBottom: '8px' }}>No answer — pick one in Edit</div>
           ) : null}
           {q.explanation ? (
@@ -112,8 +121,8 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
             </>
           )}
           <div style={actionRow}>
-            <button type="button" style={primaryBtn} onClick={finishEdit}>{saveLabel}</button>
-            <button type="button" style={ghostBtn} onClick={() => { setEditing(false); setDraft(null); }}>Cancel</button>
+            <button type="button" style={{ ...primaryBtn, ...(saving ? { opacity: 0.6 } : null) }} disabled={saving} onClick={finishEdit}>{saving ? 'Saving…' : saveLabel}</button>
+            <button type="button" style={ghostBtn} disabled={saving} onClick={() => { setEditing(false); setDraft(null); }}>Cancel</button>
           </div>
         </div>
       )}
