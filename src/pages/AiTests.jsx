@@ -5,6 +5,7 @@ import { authFetch } from '../utils/apiClient';
 import { useUserData } from '../context/UserDataContext';
 import useBackClose from '../hooks/useBackClose';
 import TopicMatcher from '../components/TopicMatcher';
+import { practiceTarget } from '../utils/practiceTarget';
 import ExamPicker from '../components/ExamPicker';
 import SubjectPicker from '../components/SubjectPicker';
 
@@ -355,24 +356,16 @@ const AiTests = ({ onStartTest }) => {
     return { questions: collected, notAvailable: false };
   };
 
-  // Where practice questions come from, as get-questions fields: the chapters
-  // of a match-topic option, or a topic outside our syllabus list.
-  const practiceTarget = (option) => (
-    option && option.kind === 'offSyllabus'
-      ? { offSyllabus: { subject: option.subject, text: option.text } }
-      : { subtopicIds: (option && option.subtopicIds) || [] }
-  );
-
   // ======================================================================
   // 🧭 TOPIC WISE / CUSTOMIZED TEST: practice questions from the new engine
-  // POST /api/pool/get-questions { source: 'practice', subtopicIds | offSyllabus, examPatternId? }
+  // POST /api/pool/get-questions { source: 'practice', ...practiceTarget(option), examPatternId? }
   // The exam (if one was picked from our list) decides the syllabus level on
   // the backend; the frontend never sends a level.
   // Up to 25 per call. servedIds can be shared across a whole paper so
   // sections never repeat each other's questions.
   // progressLabel: shown before the question range in the loading message.
   // ======================================================================
-  const fetchPracticeQuestions = async ({ subtopicIds, offSyllabus, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [], paper }) => {
+  const fetchPracticeQuestions = async ({ topicOption: chosenTopic, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [], paper }) => {
     const target = parseInt(count);
     const collected = [];
     let calls = 0;
@@ -388,7 +381,7 @@ const AiTests = ({ onStartTest }) => {
 
       const body = {
         source: 'practice',
-        ...(offSyllabus ? { offSyllabus } : { subtopicIds }),
+        ...practiceTarget(chosenTopic),
         count: batch,
         type,
         origin: 'ailabs',
@@ -557,7 +550,7 @@ const AiTests = ({ onStartTest }) => {
           // chosen subject / topic (the section name is only its heading).
           if (!sec.topicOption) throw new Error(`Section "${sec.name}" has no subject or topic. Please edit it and pick one.`);
           const sectionalQuestions = await fetchPracticeQuestions({
-            ...practiceTarget(sec.topicOption),
+            topicOption: sec.topicOption,
             examPatternId,
             count: parseInt(sec.qCount),
             type: sec.type,
@@ -613,7 +606,7 @@ const AiTests = ({ onStartTest }) => {
         if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); setLoading(false); processingRef.current = false; return; }
 
         const flatPaperQuestionsList = await fetchPracticeQuestions({
-          ...practiceTarget(fullTopicOption),
+          topicOption: fullTopicOption,
           examPatternId,
           count: targetQCount,
           type: fullType,
@@ -711,7 +704,7 @@ const AiTests = ({ onStartTest }) => {
       paperRef = generatedTestId;
 
       const topicQuestionsList = await fetchPracticeQuestions({
-        ...practiceTarget(topicOption),
+        topicOption,
         examPatternId: topicExam.id || null, // only an exam picked from our list has an id
         count: targetQCount,
         type: topicType,

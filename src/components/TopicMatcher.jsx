@@ -9,7 +9,8 @@ import { authFetch } from '../utils/apiClient';
 //   subjects         optional string[]: only match inside these subjects
 //   value            the selected option, or null
 //   onChange         (option | null) => void
-//                    option = a match-topic option ({ label, detail, subject, kind, subtopicIds })
+//                    option = a match-topic option ({ label, detail, subject, kind, subtopicIds,
+//                    focusTag?, crossTopic? }; utils/practiceTarget.js turns it into a request)
 //                    plus `query` (the text the student typed), or
 //                    { kind: 'offSyllabus', subject, text, label } when allowOffSyllabus
 //   allowOffSyllabus show "Practise it anyway" when nothing matched

@@ -7,6 +7,7 @@ import { useUserData } from '../context/UserDataContext';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 import ExamPicker from '../components/ExamPicker';
 import TopicMatcher from '../components/TopicMatcher';
+import { practiceTarget } from '../utils/practiceTarget';
 import SubjectPicker from '../components/SubjectPicker';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
@@ -696,15 +697,13 @@ const BrainFeed = () => {
       // one; Load More reuses it so the saved session row stays the same).
       const activeSessionUUID = isLoadMore ? sessionUUIDRef.current : crypto.randomUUID();
 
-      // POST /api/pool/get-questions — the chapters of the chosen topic option
-      // (or an off-syllabus topic); a picked exam sets the syllabus level on
-      // the backend. Load More excludes every question already in this session.
+      // POST /api/pool/get-questions — the chosen topic option (see
+      // practiceTarget); a picked exam sets the syllabus level on the
+      // backend. Load More excludes every question already in this session.
       const { topicOption: targetOption, examPick: targetExam } = target;
       const requestBody = {
         source: 'practice',
-        ...(targetOption.kind === 'offSyllabus'
-          ? { offSyllabus: { subject: targetOption.subject, text: targetOption.text } }
-          : { subtopicIds: targetOption.subtopicIds || [] }),
+        ...practiceTarget(targetOption),
         count: 15,
         type: 'Objective',
         origin: 'brainfeed',
