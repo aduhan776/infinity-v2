@@ -139,6 +139,7 @@ export function UserDataProvider({ children }) {
 
   const value = {
     ...userData,
+    userId,
     loading,
     refresh,
     refetch: refresh, // alias — both names are available to call sites

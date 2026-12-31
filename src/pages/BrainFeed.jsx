@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import LatexText from '../components/LatexText'; // 👈 YEH IMPORT GAYAB THA BHAI, AB FIXED HAI!
 import { useUserData } from '../context/UserDataContext';
+import { useOrders } from '../context/OrdersContext';
+import { BuildingCard, OrderBanner } from '../components/OrderStatus';
+import { NO_CONNECTION, orderNote } from '../utils/orders';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 import ExamPicker from '../components/ExamPicker';
 import TopicMatcher from '../components/TopicMatcher';
@@ -56,8 +59,18 @@ const ChecklistItem = ({ color = '#10b981', children }) => (
   </li>
 );
 
+// A question as the feed uses it (from GET /api/brainfeed/sessions/:id).
+const toFeedQuestion = (q) => ({
+  id: q.id,
+  question: q.question,
+  options: q.options || ["A", "B", "C", "D"],
+  correct: q.correctOptionIndex ?? 0,
+  explanation: q.explanation || "Verified conceptual reference."
+});
+
 const BrainFeed = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   // --- CONFIGURATION FORM STATES (new question engine) ---
   // Exam from ExamPicker ({ id, displayName } | null; id is null for a typed
   // exam that is not in our list). Topic from TopicMatcher (a match-topic
@@ -129,7 +142,7 @@ const BrainFeed = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // --- 🆕 LANDING VIEW: 'choice' (2 cards) -> 'form' (existing config form) or 'history' (past sessions list) ---
+  // --- 🆕 LANDING VIEW: 'choice' (2 cards) -> 'form' (existing config form), 'history' (past sessions list) or 'building' (ordered, being built) ---
   const [landingView, setLandingView] = useState('choice');
 
   // --- 🌐 SHARED USER DATA: the quota badge reads the balance straight from
@@ -138,13 +151,23 @@ const BrainFeed = () => {
   // page-local copy of the balance to drift out of sync. ---
   const {
     neux_balance: neuxBalance, // null = not loaded yet
-    updateNeuxBalance,
     updateBrainfeedStats
   } = useUserData();
   const [historySessions, setHistorySessions] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
   const [pastSessionLoadingId, setPastSessionLoadingId] = useState(null); // which history row's "Revise" button is loading
+
+  // --- 🧾 ORDERS: a session (and a "Load More" batch) is ordered, and the
+  // server builds it, also when the app is closed. It then waits in
+  // brainfeed_sessions until it is opened. See context/OrdersContext.jsx. ---
+  const { orders, placeOrder, markSeen } = useOrders();
+  const [watchedId, setWatchedId] = useState(null);       // the order this page is waiting for
+  const [watchNote, setWatchNote] = useState('');
+  const [openingSessionId, setOpeningSessionId] = useState(null);
+  const watchedOrder = orders.find(o => o.id === watchedId) || null;
+  const feedOrders = orders.filter(o => o.feature === 'brainfeed');
+  const bannerOrder = feedOrders.find(o => o.status === 'building') || feedOrders.find(o => o.status === 'ready' && !o.seen) || null;
 
   // --- 🆕 SESSION UUID: client-generated, used as both the credit_transactions
   // "reference" (for both the fresh-load and Load More deductions) and as the
@@ -410,7 +433,7 @@ const BrainFeed = () => {
       const raw = localStorage.getItem(BRAINFEED_SESSION_KEY);
       const saved = raw ? JSON.parse(raw) : null;
       const hasSavedSession = saved && Array.isArray(saved.questions) && saved.questions.length > 0;
-      const isSameTabReload = sessionStorage.getItem(BRAINFEED_TAB_MARKER_KEY) === '1';
+      const isSameTabReload = sessionStorage.getItem(BRAINFEED_TAB_MARKER_KEY) === '1' && !location.state?.orderId;
 
       if (hasSavedSession && isSameTabReload) {
         // Reload mid-session — restore silently, no modal.
@@ -442,8 +465,110 @@ const BrainFeed = () => {
     }
   }, [isFeedActive, sessionMode]);
 
+  // --- 📂 OPEN A SESSION THE SERVER HAS BUILT ---
+  // A new one starts at question 1. After "Load More" it goes on at the first
+  // question without an answer, with the earlier answers in place.
+  const openSession = async (sessionId) => {
+    setOpeningSessionId(sessionId);
+    try {
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/sessions/${sessionId}`, { method: 'GET' });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.error);
+      const { session } = data;
+
+      // Answers this device has and the server does not (the app was closed
+      // before they were saved).
+      let local = null;
+      try { local = JSON.parse(localStorage.getItem(BRAINFEED_SESSION_KEY)); } catch { /* nothing usable stored */ }
+      const localAnswers = {};
+      if (local?.sessionUUID === sessionId) {
+        local.questions.forEach((q, i) => { if (local.selectedAnswers?.[i] !== undefined) localAnswers[q.id] = local.selectedAnswers[i]; });
+      }
+
+      const openQuestions = session.questions.map(toFeedQuestion);
+      const answers = {};
+      const results = {};
+      const saved = {};
+      session.questions.forEach((q, i) => {
+        const answer = session.answers[i] ?? localAnswers[q.id];
+        if (answer !== undefined && answer !== null) {
+          answers[i] = answer;
+          results[i] = { isCorrect: answer === openQuestions[i].correct, correctOptionIndex: openQuestions[i].correct, explanation: openQuestions[i].explanation };
+        }
+        if (q.saved) saved[i] = true;
+      });
+      const firstOpen = openQuestions.findIndex((_, i) => answers[i] === undefined);
+      setLoading(false); // before the cards are shown, so that restoreSession can scroll to the right one
+      restoreSession({
+        questions: openQuestions, selectedAnswers: answers, answerResults: results, savedStatus: saved,
+        currentIdx: Math.max(0, firstOpen), sessionUUID: sessionId,
+        exam: session.exam, subjectSection: session.subjectSection, subject: session.subject || session.label,
+        examPick: session.examPick, topicOption: session.topicOption
+      });
+      setHasLoadedMore(openQuestions.length > 15);
+      setShowWarning(false);
+      setShowEndModal(false);
+      setResumePrompt(false);
+      const own = feedOrders.filter(o => o.sessionId === sessionId && o.status === 'ready');
+      markSeen(own.map(o => o.id));
+      const note = own.filter(o => !o.seen).map(orderNote).find(Boolean);
+      if (note) setCustomAlert({ show: true, title: 'A Few Questions Are Missing', message: note });
+    } catch (err) {
+      console.error("Could not open the session:", err);
+      setCustomAlert({ show: true, title: 'Could Not Open Session', message: 'Your session is saved, but it could not be opened right now. Please try again from "View Past Sessions".' });
+      setLandingView('choice');
+    } finally {
+      setOpeningSessionId(null);
+    }
+  };
+
+  const showOrder = (order) => {
+    if (order.status === 'building') {
+      setWatchedId(order.id);
+      setWatchNote('');
+      setLandingView('building');
+    } else if (order.status === 'ready') {
+      openSession(order.sessionId);
+    }
+  };
+
+  // --- 🔔 Opened from the bell. An older unfinished session on this device is
+  // asked about first ("Resume your session?"); the new one opens after "Start
+  // Fresh" and otherwise keeps waiting. ---
+  const [pendingOrderId, setPendingOrderId] = useState(location.state?.orderId || null);
+  const pendingOrder = orders.find(o => o.id === pendingOrderId) || null;
+  useEffect(() => {
+    if (!pendingOrder || resumePrompt === null) return;
+    if (resumePrompt && resumePrompt.sessionUUID !== pendingOrder.sessionId) return; // wait for the choice
+    if (location.state?.orderId) navigate(location.pathname, { replace: true, state: null });
+    setPendingOrderId(null); // eslint-disable-line react-hooks/set-state-in-effect
+    setResumePrompt(false);
+    showOrder(pendingOrder);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingOrder?.id, resumePrompt]);
+
+  // --- ⏳ The order this page waits for has finished ---
+  const watchedStatus = watchedOrder?.status;
+  useEffect(() => {
+    if (!watchedOrder || watchedStatus === 'building') return;
+    const isWaitingHere = watchedOrder.isMore ? loading : landingView === 'building';
+    setWatchedId(null); // eslint-disable-line react-hooks/set-state-in-effect
+    if (!isWaitingHere) return; // the student went on to something else: the bell and the banner tell
+    if (watchedStatus === 'ready') {
+      openSession(watchedOrder.sessionId).finally(() => setLoading(false));
+      return;
+    }
+    markSeen([watchedOrder.id]);
+    setLoading(false);
+    if (!watchedOrder.isMore) setLandingView('form');
+    setCustomAlert({ show: true, title: 'Server Is Busy', message: orderNote(watchedOrder) });
+    setCooldown(30);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedStatus]);
+
   const handleResumeSession = () => {
     if (!resumePrompt) return;
+    setPendingOrderId(null);
     restoreSession(resumePrompt);
     setResumePrompt(false);
   };
@@ -686,6 +811,7 @@ const BrainFeed = () => {
        return;
      }
     setLoading(true);
+    let waiting = false; // "Load More" was ordered: the loading screen stays until it is built
     try {
       // ⏳ On Load More, the last few submit-attempt calls from the batch that
       // just ended may still be in flight (they're fire-and-forget so the UI
@@ -706,142 +832,44 @@ const BrainFeed = () => {
         return;
       }
 
-      // The sessionUUID is generated up front (a fresh load gets a brand-new
-      // one; Load More reuses it so the saved session row stays the same).
-      const activeSessionUUID = isLoadMore ? sessionUUIDRef.current : crypto.randomUUID();
-
-      // POST /api/pool/get-questions — the chosen topic option (see
-      // practiceTarget); a picked exam sets the syllabus level on the
-      // backend. Load More excludes every question already in this session.
+      // The chosen topic (see practiceTarget); a picked exam sets the syllabus
+      // level on the server. "Load More" belongs to the running session and
+      // brings no question that is already in it.
       const { topicOption: targetOption, examPick: targetExam } = target;
-      const requestBody = {
-        source: 'practice',
-        ...practiceTarget(targetOption),
-        count: 15,
-        type: 'Objective',
-        origin: 'brainfeed',
-        revealAnswers: true,
-        // 💎 The server charges this session itself, before making questions.
-        // A Load More batch is its own paid "paper" (15 NEUX), so it gets its
-        // own reference; a retry of the same request reuses it and is never
-        // charged twice.
-        paper: {
-          ref: isLoadMore ? `${activeSessionUUID}:more:${questions.length}` : activeSessionUUID,
-          label: [labels.exam, labels.subjectSection, labels.subject].filter(Boolean).length
-            ? `${labels.exam || 'BrainFeed'} — ${labels.subjectSection || ''}${labels.subject ? ': ' + labels.subject : ''}`.trim()
-            : 'BrainFeed Session'
-        },
-        excludeIds: isLoadMore ? questions.map(q => q.id).slice(-600) : []
+      const payload = {
+        target: { ...practiceTarget(targetOption), ...(targetExam?.id ? { examPatternId: targetExam.id } : {}) },
+        client: { ...labels, examPick: targetExam, topicOption: targetOption },
+        ...(isLoadMore ? { more: true, sessionId: sessionUUIDRef.current, before: questions.map(q => q.id) } : {})
       };
-      if (targetExam && targetExam.id) requestBody.examPatternId = targetExam.id;
+      const data = await placeOrder('/api/orders/brainfeed', payload, isLoadMore ? null : 'sessionId');
 
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
-        method: 'POST',
-        body: JSON.stringify(requestBody)
-      });
-      const data = await response.json();
-      if (data.success && data.questions && data.questions.length > 0) {
-        // 💎 Already charged by the server before it made these questions;
-        // its answer carries the new balance.
-        if (typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
-
-        if (!isLoadMore) {
-          sessionUUIDRef.current = activeSessionUUID;
-          setSessionUUID(activeSessionUUID);
-          setExam(labels.exam);
-          setSubjectSection(labels.subjectSection);
-          setSubject(labels.subject);
-          setSessionTarget(target);
-        }
-
-        // 🎯 Answer comes bundled upfront now (same trade-off as AI Labs) —
-        // instant feedback on select, no "checking..." round-trip. Ledger
-        // logging still happens, just silently in the background.
-        const mappedQuestions = data.questions.map(q => ({
-          id: q.id,
-          question: q.question,
-          options: q.options || ["A", "B", "C", "D"],
-          correct: q.correctOptionIndex !== undefined ? q.correctOptionIndex : 0,
-          explanation: q.explanation || "Verified conceptual reference."
-        }));
-        if (isLoadMore) {
-          const oldLen = questions.length;
-          setQuestions([...questions, ...mappedQuestions]);
-          setCurrentIdx(oldLen); 
-          setShowWarning(false);
-          setShowEndModal(false);
-          setHasLoadedMore(true);
-          // 📱 MOBILE FIX: card position on mobile is driven purely by native
-          // scroll (scroll-snap), not by the currentIdx transform. Without this,
-          // closing the summary modal leaves the viewport scrolled to the last
-          // (already-answered) card of the previous batch instead of the new one,
-          // making the session look "stuck". Wait a tick for the new cards to
-          // actually render before jumping the scroll position.
-          if (isMobile) {
-            requestAnimationFrame(() => {
-              const el = viewportRef.current;
-              if (el) el.scrollTo({ top: oldLen * el.clientHeight, behavior: 'auto' });
-            });
-          }
+      if (data.success) {
+        const isThisOne = data.created || (isLoadMore && data.order.isMore && data.order.sessionId === sessionUUIDRef.current);
+        if (isLoadMore && !isThisOne) {
+          setCustomAlert({ show: true, title: 'Another Session Is Being Built', message: 'Only one BrainFeed order can be built at a time. Please try again when it is ready. Nothing was charged.' });
+        } else if (isLoadMore) {
+          if (data.order.status === 'ready') await openSession(data.order.sessionId); // built before, e.g. while the app was closed
+          else { setWatchNote(''); setWatchedId(data.order.id); waiting = true; }
         } else {
-          setQuestions(mappedQuestions);
-          setCurrentIdx(0);
-          setSelectedAnswers({});
-          setAnswerResults({});
-          setSavedStatus({});
-          setShowWarning(false);
-          setIsFeedActive(true);
-          setHasLoadedMore(false);
+          setWatchNote(isThisOne ? '' : 'This session was ordered before. Only one can be built at a time, so nothing new was ordered or charged.');
+          setWatchedId(data.order.id);
+          setLandingView('building');
         }
       } else if (data.insufficientCredits) {
-        // Not enough NEUX for a session — nothing was generated and nothing charged.
-        if (typeof data.available === 'number') updateNeuxBalance(data.available);
-        const neuxRequired = typeof data.required === 'number' ? data.required : BRAINFEED_SESSION_NEUX;
+        // Not enough NEUX for a session — nothing was ordered and nothing charged.
         setCustomAlert({
           show: true,
           title: 'Not Enough NEUX',
-          message: typeof data.available === 'number'
-            ? `A BrainFeed session needs ${neuxRequired} NEUX and you have ${data.available}.`
-            : `A BrainFeed session needs ${neuxRequired} NEUX and you don't have enough.`
-        });
-      } else if (data.upstreamBusy) {
-        // Question service is overloaded. No credit was spent, since
-        // deduction only happens on success above.
-        setCustomAlert({
-          show: true,
-          title: 'Server Is Busy',
-          message: data.error || 'A lot of people are using the app right now, so we could not prepare your questions. Please try again in a little while — you have not been charged for this attempt.'
-        });
-        setCooldown(30);
-      } else if (!data.success) {
-        setCustomAlert({
-          show: true,
-          title: 'Could Not Load Questions',
-          message: data.error || 'We could not prepare your questions right now. Please try again — you have not been charged for this attempt.'
+          message: `A BrainFeed session needs ${data.required} NEUX and you have ${data.available}.`
         });
       } else {
-        // Success, but no questions left to serve for this topic.
-        setCustomAlert({
-          show: true,
-          title: 'No Questions Found',
-          message: isLoadMore
-            ? 'There are no more new questions on this topic right now. Start a new session to practise another topic.'
-            : 'We could not find questions for this topic right now. Please try another topic — you have not been charged for this attempt.'
-        });
+        setCustomAlert({ show: true, title: 'Could Not Start', message: data.error });
       }
     } catch (error) {
-      console.error("BrainFeed Network Sync Crash:", error);
-      // Covers network failures and cold starts (the server sleeps after a
-      // period of inactivity and takes a few seconds to wake up). Same
-      // generic wording — from the student's side it's the same situation.
-      setCustomAlert({
-        show: true,
-        title: 'Server Is Busy',
-        message: 'A lot of people are using the app right now, so we could not prepare your questions. Please try again in a little while — you have not been charged for this attempt.'
-      });
-      setCooldown(30);
+      console.error("BrainFeed order failed:", error);
+      setCustomAlert({ show: true, title: 'No Connection', message: NO_CONNECTION });
     } finally {
-      setLoading(false);
+      if (!waiting) setLoading(false);
     }
   };
 
@@ -1154,12 +1182,13 @@ const BrainFeed = () => {
   if (loading) {
     return (
       <div style={{ ...formWrapper, boxSizing: 'border-box', ...(isMobile ? { minHeight: 'auto', height: '100%', width: '100%', padding: '20px', overflow: 'hidden' } : {}) }}>
-        <div style={{ ...formCard, boxSizing: 'border-box', maxWidth: '450px', width: '100%', textAlign: 'center', padding: '50px 30px' }}>
-          <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.4rem', margin: 0 }}>Loading your questions...</h3>
-          <p style={{ color: '#64748b', fontSize: '0.9rem', marginTop: '12px', lineHeight: '1.6', fontWeight: '500' }}>
-            This'll just take a moment.
-          </p>
-        </div>
+        {watchedOrder ? (
+          <BuildingCard order={watchedOrder} title="Your questions are being prepared" note={watchNote} />
+        ) : (
+          <div style={{ ...formCard, boxSizing: 'border-box', maxWidth: '450px', width: '100%', textAlign: 'center', padding: '50px 30px' }}>
+            <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.4rem', margin: 0 }}>One moment...</h3>
+          </div>
+        )}
         {alertModal}
       </div>
     );
@@ -1476,6 +1505,11 @@ const BrainFeed = () => {
             <p style={{ color: '#64748b', fontSize: '0.88rem', lineHeight: '1.6', fontWeight: '500', margin: '0 0 20px 0' }}>
               You were on question <strong>{(resumePrompt.currentIdx || 0) + 1}</strong> of <strong>{resumePrompt.questions.length}</strong> — {Object.keys(resumePrompt.selectedAnswers || {}).length} answered so far.
             </p>
+            {pendingOrder && (
+              <p style={{ color: '#64748b', fontSize: '0.82rem', lineHeight: '1.5', fontWeight: '500', margin: '-8px 0 18px 0' }}>
+                Start Fresh opens your new session. If you continue this one, the new session waits under Past Sessions.
+              </p>
+            )}
             <button onClick={handleResumeSession} style={{ ...modalActionBtn, background: ACCENT, marginBottom: '10px' }}>
               Continue Session
             </button>
@@ -1530,6 +1564,10 @@ const BrainFeed = () => {
             </div>
           </div>
 
+          {bannerOrder && (
+            <OrderBanner order={bannerOrder} readyText={bannerOrder.isMore ? 'Your 15 more questions are ready' : 'Your session is ready'} buildingText="Your questions are being prepared" buttonText="Start" busy={openingSessionId === bannerOrder.sessionId} onClick={() => showOrder(bannerOrder)} />
+          )}
+
           <header className="ai-select-header" style={{ textAlign: 'center', marginBottom: '30px' }}>
             <h1 className="ai-select-title" style={{ fontSize: '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.8px' }}>BrainFeed</h1>
             <p className="ai-select-subtitle" style={{ color: '#64748b', marginTop: '6px', fontSize: '0.95rem', fontWeight: '500' }}>Choose how you want to practice today</p>
@@ -1571,6 +1609,12 @@ const BrainFeed = () => {
         </div>
       )}
 
+      {landingView === 'building' && watchedOrder && (
+        <div style={{ width: '100%', maxWidth: '500px', boxSizing: 'border-box', padding: isMobile ? '24px 16px' : 0 }}>
+          <BuildingCard order={watchedOrder} title="Your questions are being prepared" note={watchNote} onBack={handleBackToChoice} />
+        </div>
+      )}
+
       {/* 🆕 HISTORY LIST SCREEN */}
       {landingView === 'history' && (
         <div style={brainfeedContainerStyle} className="bf-container">
@@ -1600,22 +1644,22 @@ const BrainFeed = () => {
                     {session.sessionLabel}
                   </span>
                   {!session.isCompleted && (
-                    <span style={incompleteBadgeStyle}>Incomplete</span>
+                    <span style={incompleteBadgeStyle}>{session.isWaiting ? 'Not started' : 'Incomplete'}</span>
                   )}
                 </div>
                 <div style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: '500' }}>
-                  {session.questionCount} Questions · {session.score}/{session.questionCount} correct · {session.accuracy}% accuracy
+                  {session.questionCount} Questions{!session.isWaiting && ` · ${session.score}/${session.questionCount} correct · ${session.accuracy}% accuracy`}
                 </div>
                 <div style={{ color: '#94a3b8', fontSize: '0.74rem', fontWeight: '500', marginTop: '2px' }}>
                   {new Date(session.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
                 </div>
               </div>
               <button
-                onClick={() => handleRevisePastSession(session)}
-                disabled={pastSessionLoadingId === session.id}
-                style={{ ...historyReviseBtnStyle, opacity: pastSessionLoadingId === session.id ? 0.6 : 1 }}
+                onClick={() => (session.isWaiting ? openSession(session.id) : handleRevisePastSession(session))}
+                disabled={pastSessionLoadingId === session.id || openingSessionId === session.id}
+                style={{ ...historyReviseBtnStyle, opacity: pastSessionLoadingId === session.id || openingSessionId === session.id ? 0.6 : 1 }}
               >
-                {pastSessionLoadingId === session.id ? '...' : 'Revise'}
+                {pastSessionLoadingId === session.id || openingSessionId === session.id ? '...' : session.isWaiting ? 'Start' : 'Revise'}
               </button>
             </div>
           ))}
@@ -1725,7 +1769,7 @@ const fullMockCardStyleBF = { background: '#ffffff', padding: '26px', borderRadi
 const indigoIconFrameStyle = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0e7ff', border: '1px solid #c7d2fe' };
 const indigoBadgeStyle = { background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' };
 const indigoActionBtnStyle = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' };
-// Price of one BrainFeed session (charged by the server in /api/pool/get-questions).
+// Price of one BrainFeed session (charged by the server when it is ordered).
 const BRAINFEED_SESSION_NEUX = 15;
 // Rectangular-with-rounded-corners quota badge (distinct from the fully pill-shaped AI Labs badges, per request)
 const quotaBadgeStyle = { background: '#e0e7ff', color: ACCENT, padding: '8px 18px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '700', whiteSpace: 'nowrap', border: '1px solid #c7d2fe' };

@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
-import { supabase } from '../supabaseClient'; 
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { authFetch } from '../utils/apiClient';
 import { useUserData } from '../context/UserDataContext';
+import { useOrders } from '../context/OrdersContext';
+import { BuildingCard, OrderBanner } from '../components/OrderStatus';
+import { NO_CONNECTION, orderNote } from '../utils/orders';
 import useBackClose from '../hooks/useBackClose';
 import TopicMatcher from '../components/TopicMatcher';
 import { practiceTarget } from '../utils/practiceTarget';
@@ -19,7 +21,7 @@ const ConfirmRow = ({ label, value }) => (
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
 
-// Error text when /api/pool/get-questions answers { insufficientCredits: true }.
+// Error text when an order is answered with { insufficientCredits: true }.
 const neuxShortMessage = (data) => (
   typeof data.required === 'number' && typeof data.available === 'number'
     ? `This test needs ${data.required} NEUX and you have ${data.available}.`
@@ -54,11 +56,9 @@ const LanguageNote = () => (
 );
 
 const AiTests = ({ onStartTest }) => {
-  const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, ai-summary
+  const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, building, ai-summary
   const [aiTestDetails, setAiTestDetails] = useState(null);
   const [loading, setLoading] = useState(false); 
-  const [loadingMessage, setLoadingMessage] = useState(''); 
-  const [cooldown, setCooldown] = useState(0); 
 
   // 🚨 SYNCHRONOUS MUTEX LOCK REF TO CUT-OFF MULTI-TAP CLICK FLOODS
   const processingRef = useRef(false);
@@ -160,94 +160,96 @@ const AiTests = ({ onStartTest }) => {
     updateNeuxBalance
   } = useUserData();
 
-  // 💎 NEUX are charged by the server itself, before any question is made:
-  // the first get-questions call of a paper reserves the whole paper's
-  // price, every batch takes from that reservation, and saving the finished
-  // test gives back NEUX for any questions that were never delivered.
-  // If generation gives up, this asks the server to release the paper —
-  // the server alone decides how much comes back (all of it if it saw the
-  // failure itself, otherwise only the undelivered questions).
-  const releasePaper = async (testId) => {
+  // --- 🧾 ORDERS: this page only says what test is wanted. The server charges
+  // it, builds it (also when the app is closed) and stores it in
+  // ai_generated_tests. See context/OrdersContext.jsx. ---
+  const { orders, placeOrder, markSeen } = useOrders();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [watchedId, setWatchedId] = useState(null);     // the order the building screen shows
+  const [watchNote, setWatchNote] = useState('');
+  const [summaryNote, setSummaryNote] = useState('');   // missing questions, skipped sections
+  const [openingId, setOpeningId] = useState(null);
+  const watchedOrder = orders.find(o => o.id === watchedId) || null;
+  // First screen: what is being built now, else the newest one not looked at yet.
+  const aiOrders = orders.filter(o => o.feature === 'ai_labs');
+  const bannerOrder = aiOrders.find(o => o.status === 'building') || aiOrders.find(o => o.status === 'ready' && !o.seen) || null;
+
+  const watchOrder = (order, note = '') => {
+    setWatchedId(order.id);
+    setWatchNote(note);
+    setView('building');
+  };
+
+  // A finished test → the summary screen with the Launch button.
+  const openReadyTest = async (order) => {
+    setOpeningId(order.id);
     try {
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/release-paper`, {
-        method: 'POST',
-        body: JSON.stringify({ testId })
-      });
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/generated-tests/${encodeURIComponent(order.testId)}`, { method: 'GET' });
       const data = await response.json();
-      if (typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
+      if (!data.success) throw new Error(data.error);
+      setAiTestDetails(data.test.test_structure);
+      setSummaryNote(orderNote(order));
+      setView('ai-summary');
+      markSeen([order.id]);
     } catch (err) {
-      console.warn("Could not release the unfinished test (non-blocking):", err);
+      console.error("Could not open the finished test:", err);
+      setView('selection');
+      alert("Your test is ready, but it could not be opened right now. Please try again from the bell on the Dashboard.");
+    } finally {
+      setWatchedId(null);
+      setOpeningId(null);
     }
   };
 
-  // Every paid get-questions answer carries the server's new balance.
-  const syncBalanceFrom = (data) => {
-    if (data && typeof data.neuxBalance === 'number') updateNeuxBalance(data.neuxBalance);
+  const showOrder = (order) => {
+    if (order.status === 'building') watchOrder(order);
+    else if (order.status === 'ready') openReadyTest(order);
   };
 
-  // 🧭 Persist the generated test server-side as an unattempted placeholder,
-  // so it's reachable from any device and the ledger's `reference` always
-  // resolves to a real row. This is now the ONLY copy of the test's
-  // structure (IndexedDB was removed), so a failure here must stop the
-  // flow — it is NOT caught/swallowed, it propagates to the caller so the
-  // generation run is treated as failed and the student isn't charged for
-  // a test that has nowhere to live.
-  const saveGeneratedTestToCloud = async (testId, title, questionIds, testStructure) => {
-    const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/save-generated-test`, {
-      method: 'POST',
-      body: JSON.stringify({ testId, title, questionIds, testStructure })
-    });
-    const data = await res.json();
-    if (!data.success) {
-      throw new Error(data.error || "Could not save the generated test. Please try again.");
-    }
-    syncBalanceFrom(data);
-  };
-
-  // 🆕 Ask the server whether the whole paper is affordable before building
-  // any of it. get-questions also gates each batch, but a long paper would then
-  // fail partway through — this makes it all-or-nothing, and tells the
-  // student up front. Returns true if generation should proceed.
-  const ensureEnoughCredits = async (objectiveCount, subjectiveCount) => {
-    try {
-      const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/check-credits`, {
-        method: 'POST',
-        body: JSON.stringify({ objectiveCount, subjectiveCount })
-      });
-      const data = await res.json();
-      if (!data.success) return true; // check itself failed — let get-questions be the gate
-
-      if (!data.sufficient) {
-        updateNeuxBalance(data.available);
-        alert(
-          `You do not have enough NEUX.\n\n` +
-          `This test needs ${data.required} NEUX and you have ${data.available}.\n\n` +
-          `Subjective questions use 2 NEUX each, Objective use 1.`
-        );
-        return false;
-      }
-      return true;
-    } catch (err) {
-      console.warn("NEUX pre-check failed (non-blocking):", err);
-      return true; // get-questions still enforces server-side
-    }
-  };
-
-  // 🆕 Flattens every question id out of a structure, for the placeholder row.
-  const collectQuestionIds = (structure) => {
-    if (Array.isArray(structure.sections)) {
-      return structure.sections.flatMap(sec => (sec.questions || []).map(q => q.id).filter(Boolean));
-    }
-    return (structure.questions_list || []).map(q => q.id).filter(Boolean);
-  };
-
+  // The building screen is open and its order has just finished.
+  const watchedStatus = watchedOrder?.status;
   useEffect(() => {
-    if (cooldown <= 0) return;
-    const intervalInstance = setInterval(() => {
-      setCooldown(prev => prev - 1);
-    }, 1000);
-    return () => clearInterval(intervalInstance);
-  }, [cooldown]);
+    if (view !== 'building' || !watchedOrder || openingId) return;
+    if (watchedStatus === 'ready') openReadyTest(watchedOrder); // eslint-disable-line react-hooks/set-state-in-effect
+    if (watchedStatus === 'failed') {
+      markSeen([watchedOrder.id]);
+      setWatchedId(null);
+      setView('selection');
+      alert(orderNote(watchedOrder));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, watchedStatus]);
+
+  // Opened from the bell.
+  const bellOrder = orders.find(o => o.id === location.state?.orderId);
+  useEffect(() => {
+    if (!bellOrder) return;
+    navigate(location.pathname, { replace: true, state: null });
+    showOrder(bellOrder); // eslint-disable-line react-hooks/set-state-in-effect
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bellOrder?.id]);
+
+  // Sends the order and shows the building screen.
+  const orderTest = async (payload) => {
+    if (processingRef.current) return;
+    processingRef.current = true;
+    setLoading(true);
+    try {
+      const data = await placeOrder('/api/orders/ai-labs', payload, 'clientKey');
+      if (data.success) {
+        watchOrder(data.order, data.created ? '' : 'This test was ordered before. Only one test can be built at a time, so nothing new was ordered or charged.');
+      } else {
+        alert(data.insufficientCredits ? `You do not have enough NEUX.\n\n${neuxShortMessage(data)}\n\nSubjective questions use 2 NEUX each, Objective use 1.` : data.error);
+      }
+    } catch (err) {
+      console.error("AI Labs order failed:", err);
+      alert(NO_CONNECTION);
+    } finally {
+      setLoading(false);
+      processingRef.current = false;
+    }
+  };
 
   // Subject list for the Topic Wise subject dropdown and the off-syllabus
   // subject pickers. Loaded once, the first time either form opens; a failed
@@ -274,177 +276,6 @@ const AiTests = ({ onStartTest }) => {
       });
   }, [view]);
 
-  // Reads a backend JSON response. Never executes response text. Valid JSON
-  // can fail the backslash cleanup (e.g. LaTeX like "\\alpha"), so it retries
-  // with plain JSON.parse: the whole text, then only the {...} part, then the
-  // {...} part with the same cleanup.
-  const readJsonResponse = async (response) => {
-    const rawText = await response.text();
-    const fixSlashes = (t) => t.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, "\\\\");
-    const isolated = rawText.substring(rawText.indexOf('{'), rawText.lastIndexOf('}') + 1);
-    for (const candidate of [fixSlashes(rawText), rawText, isolated, fixSlashes(isolated)]) {
-      try { return JSON.parse(candidate); } catch { /* try the next candidate */ }
-    }
-    console.log("🚨 --- INFINITY CRIME SCENE INSPECTION --- 🚨");
-    console.log("Raw Response Dump:", rawText);
-    throw new Error(`Data format corrupted. Backend response can't be parsed.`);
-  };
-
-  // ======================================================================
-  // 🧭 STANDARD MOCK: one section from the new question engine
-  // POST /api/pool/get-questions { source: 'mock', examPatternId, sectionKey }
-  // The backend picks the subjects, chapters and level from the exam's
-  // syllabus — the frontend only says which section and how many.
-  // Up to 25 per call, so a GA section's subject weights split cleanly.
-  // servedIds is shared across the whole paper (no repeats between batches).
-  // Returns { questions, notAvailable }.
-  // ======================================================================
-  const fetchMockSectionQuestions = async (sec, sectionNo, sectionTotal, servedIds, paper) => {
-    const target = parseInt(sec.qCount);
-    const collected = [];
-    let calls = 0;
-    const maxCalls = Math.ceil(target / 25) + 2; // a little room if a batch comes back short
-
-    while (collected.length < target && calls < maxCalls) {
-      calls += 1;
-      const batch = Math.min(25, target - collected.length);
-      setLoadingMessage(`Section ${sectionNo} of ${sectionTotal} · ${sec.name}: questions ${collected.length + 1}–${collected.length + batch}... Please wait`);
-
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
-        method: 'POST',
-        body: JSON.stringify({
-          source: 'mock',
-          examPatternId: sec.presetPatternId,
-          sectionKey: sec.sectionKey,
-          count: batch,
-          type: 'Objective',
-          origin: 'ailabs',
-          paper,
-          excludeIds: servedIds.slice(-600)
-        })
-      });
-      const data = await readJsonResponse(response);
-      syncBalanceFrom(data);
-
-      if (data && data.notAvailable) return { questions: [], notAvailable: true };
-      if (data && data.insufficientCredits) {
-        updateNeuxBalance(data.available ?? 0);
-        throw new Error(neuxShortMessage(data));
-      }
-      if (!data || !data.success) throw new Error((data && data.error) || `Could not build the "${sec.name}" section.`);
-      const got = Array.isArray(data.questions) ? data.questions : [];
-      if (got.length === 0) break;
-
-      for (const q of got) {
-        servedIds.push(q.id);
-        collected.push({
-          id: q.id,
-          type: 'Objective',
-          question: q.question,
-          options: q.options || ["Option A", "Option B", "Option C", "Option D"],
-          correct: null,
-          marks: `+${parseFloat(sec.marks || 2.0).toFixed(1)}`,
-          neg: `-${parseFloat(sec.neg || 0.5).toFixed(2)}`,
-          explanation: null,
-          subject: q.subject || null,
-          topic: q.topic || null
-        });
-      }
-    }
-
-    if (collected.length === 0) throw new Error(`Could not build the "${sec.name}" section. Please try again.`);
-    return { questions: collected, notAvailable: false };
-  };
-
-  // ======================================================================
-  // 🧭 TOPIC WISE / CUSTOMIZED TEST: practice questions from the new engine
-  // POST /api/pool/get-questions { source: 'practice', ...practiceTarget(option), examPatternId? }
-  // The exam (if one was picked from our list) decides the syllabus level on
-  // the backend; the frontend never sends a level.
-  // Up to 25 per call. servedIds can be shared across a whole paper so
-  // sections never repeat each other's questions.
-  // progressLabel: shown before the question range in the loading message.
-  // ======================================================================
-  const fetchPracticeQuestions = async ({ topicOption: chosenTopic, examPatternId, count, type, marks, neg, progressLabel = '', servedIds = [], paper }) => {
-    const target = parseInt(count);
-    const collected = [];
-    let calls = 0;
-    const maxCalls = Math.ceil(target / 25) + 2; // a little room if a batch comes back short
-
-    while (collected.length < target && calls < maxCalls) {
-      calls += 1;
-      const batch = Math.min(25, target - collected.length);
-      const range = `${collected.length + 1}–${collected.length + batch}`;
-      setLoadingMessage(progressLabel
-        ? `${progressLabel}: questions ${range}... Please wait`
-        : `Generating Questions ${range}... Please wait`);
-
-      const body = {
-        source: 'practice',
-        ...practiceTarget(chosenTopic),
-        count: batch,
-        type,
-        origin: 'ailabs',
-        paper,
-        excludeIds: servedIds.slice(-600)
-      };
-      if (examPatternId) body.examPatternId = examPatternId;
-
-      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/get-questions`, {
-        method: 'POST',
-        body: JSON.stringify(body)
-      });
-      const data = await readJsonResponse(response);
-      syncBalanceFrom(data);
-
-      if (data && data.insufficientCredits) {
-        // The pre-check should normally catch this before any batch runs;
-        // reaching it here means the balance changed mid-generation.
-        updateNeuxBalance(data.available ?? 0);
-        throw new Error(neuxShortMessage(data));
-      }
-      if (data && data.upstreamBusy) throw new Error(data.error || "The question service is busy. Please try again in a minute.");
-      if (!data || !data.success) throw new Error((data && data.error) || "Could not get questions for this topic.");
-      const got = Array.isArray(data.questions) ? data.questions : [];
-      if (got.length === 0) break;
-
-      for (const q of got) {
-        servedIds.push(q.id);
-        // 🔒 Secure Test Delivery: 'correct'/'explanation' are unknown here —
-        // the backend never sends them at generation time; TestPortal fills
-        // them in after grading.
-        if ((q.type || type) === 'Subjective') {
-          collected.push({
-            id: q.id,
-            type: 'Subjective',
-            question: q.question,
-            marks: `+${parseFloat(marks || 10.0).toFixed(1)}`,
-            neg: "0",
-            explanation: q.explanation || "Model marking structure synced.",
-            subject: q.subject || null,
-            topic: q.topic || null
-          });
-        } else {
-          collected.push({
-            id: q.id,
-            type: 'Objective',
-            question: q.question,
-            options: q.options || ["Option A", "Option B", "Option C", "Option D"],
-            correct: null,
-            marks: `+${parseFloat(marks || 2.0).toFixed(1)}`,
-            neg: `-${parseFloat(neg || 0.5).toFixed(2)}`,
-            explanation: null,
-            subject: q.subject || null,
-            topic: q.topic || null
-          });
-        }
-      }
-    }
-
-    if (collected.length === 0) throw new Error("No questions could be found for this topic. Please try a different topic.");
-    return collected;
-  };
-
   const openFullConfirm = () => {
     if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
     if (fullHasSections) {
@@ -464,291 +295,86 @@ const AiTests = ({ onStartTest }) => {
     setView('confirm-topic');
   };
 
-  const handleGenerateFullTest = async (blueprint) => {
-    // Customized Test calls this with NO argument and uses its form state, exactly as before.
-    // Standard Mock Test passes its own blueprint, so it never touches the Customized Test form.
-    const bp = blueprint && blueprint.isStandardMock ? blueprint : null;
-    const title = bp ? bp.title : testTitle;
-    // No difficulty on either path: the level comes from the exam's syllabus
-    // (Customized Test: the optional exam picked in ExamPicker).
-    const examPatternId = bp ? null : (fullExam && fullExam.id) || null;
-    const hasSections = bp ? true : fullHasSections;
-    const sections = bp ? bp.sections : aiSections;
-    const sectionalTiming = bp ? bp.hasSectionalTiming : hasSectionalTiming;
-    const titleLabel = bp ? 'AI Standard Mock' : 'AI Full Mock';
+  // Where a section's questions come from (backend: services/pool/scope.js).
+  // The exam decides the syllabus level there; this page never sends a level.
+  const practiceSource = (topic, examPatternId) => ({ source: 'practice', ...practiceTarget(topic), ...(examPatternId ? { examPatternId } : {}) });
 
-    if (processingRef.current) return;
-    if (!title.trim()) { alert("Please enter a test title to continue."); return; }
-    if (cooldown > 0) { alert(`Server cooldown active. Please wait ${cooldown} seconds.`); return; }
-    
-    processingRef.current = true; 
-    setLoading(true);
-    setLoadingMessage("Initializing Project Infinity Mock Pipeline...");
-    let paperRef = null; // set once this paper may have been charged
-    
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        alert("Your session expired. Please log in again to continue.");
-        setLoading(false); processingRef.current = false; return;
-      }
-
-      const generatedTestId = "AI-FULL-" + Date.now();
-      let finalStructure = {
-        id: generatedTestId,
-        title: `${titleLabel}: ${title}`,
-      };
-
-      // 💳 Price the whole paper up front — Subjective questions cost double,
-      // and in a sectional paper each section carries its own type.
-      let plannedObjective = 0;
-      let plannedSubjective = 0;
-      if (hasSections) {
-        sections.forEach(sec => {
-          const n = parseInt(sec.qCount) || 0;
-          if (sec.type === 'Subjective') plannedSubjective += n;
-          else plannedObjective += n;
-        });
-      } else {
-        const n = parseInt(fullQCount) || 0;
-        if (fullType === 'Subjective') plannedSubjective += n;
-        else plannedObjective += n;
-      }
-
-      if (!(await ensureEnoughCredits(plannedObjective, plannedSubjective))) {
-        setLoading(false); processingRef.current = false; return;
-      }
-      const paper = { ref: generatedTestId, objectiveCount: plannedObjective, subjectiveCount: plannedSubjective, label: finalStructure.title };
-      paperRef = generatedTestId;
-
-      if (hasSections) {
-        if (sections.length === 0) { alert("Please add at least one section to build the test blueprint."); setLoading(false); processingRef.current = false; return; }
-        
-        const compiledSections = [];
-        const skippedSections = [];  // Standard Mock: sections we can't practise yet (typing, physical...)
-        const shortSections = [];    // sections that came back with fewer questions
-        const mockServedIds = [];    // Standard Mock: every id served so far in this paper
-        const practiceServedIds = []; // Customized Test: every id served so far in this paper
-
-        for (const [secIdx, sec] of sections.entries()) {
-          // Standard Mock sections go to the new engine with just the exam
-          // pattern + section key; the backend picks subjects, chapters and level.
-          if (bp) {
-            const { questions: mockQuestions, notAvailable } = await fetchMockSectionQuestions(sec, secIdx + 1, sections.length, mockServedIds, paper);
-            if (notAvailable) { skippedSections.push(sec.name); continue; }
-            if (mockQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${mockQuestions.length} of ${parseInt(sec.qCount)})`);
-            compiledSections.push({
-              name: sec.name,
-              time: parseInt(sec.time),
-              language: sec.language,
-              questions: mockQuestions
-            });
-            continue;
-          }
-
-          // Customized Test sections: practice questions for the section's
-          // chosen subject / topic (the section name is only its heading).
-          if (!sec.topicOption) throw new Error(`Section "${sec.name}" has no subject or topic. Please edit it and pick one.`);
-          const sectionalQuestions = await fetchPracticeQuestions({
-            topicOption: sec.topicOption,
-            examPatternId,
-            count: parseInt(sec.qCount),
-            type: sec.type,
-            marks: sec.marks,
-            neg: sec.neg,
-            progressLabel: `Section ${secIdx + 1} of ${sections.length} · ${sec.name}`,
-            servedIds: practiceServedIds,
-            paper
-          });
-          if (sectionalQuestions.length < parseInt(sec.qCount)) shortSections.push(`${sec.name} (${sectionalQuestions.length} of ${parseInt(sec.qCount)})`);
-          compiledSections.push({
-            name: sec.name,
-            time: parseInt(sec.time),
-            questions: sectionalQuestions
-          });
-        }
-
-        if (compiledSections.length === 0) {
-          throw new Error("None of this exam's sections can be practised yet, so no test was created. You were not charged.");
-        }
-
-        // Totals come from what was actually built (a skipped or short section
-        // must not inflate the paper's question count or timer).
-        finalStructure.time = compiledSections.reduce((acc, s) => acc + s.time, 0);
-        finalStructure.questions = compiledSections.reduce((acc, s) => acc + s.questions.length, 0);
-        finalStructure.hasSectionalTiming = sectionalTiming;
-        finalStructure.sections = compiledSections;
-        finalStructure.mode = bp ? 'Standard Mock (exam pattern)' : 'Mixed / Sectional';
-
-        if (skippedSections.length || shortSections.length) {
-          const notes = [];
-          if (skippedSections.length) notes.push(`Left out (practice not available yet): ${skippedSections.join(', ')}.`);
-          if (shortSections.length) notes.push(`Fewer questions than asked: ${shortSections.join(', ')}.`);
-          alert(`${notes.join('\n')}\n\nYou are only charged for the questions in your test.`);
-        }
-
-      } else {
-        if (!fullQCount || !fullDuration) { alert("Please enter the question count and duration."); setLoading(false); processingRef.current = false; return; }
-        
-        const targetQCount = parseInt(fullQCount);
-        const targetDuration = parseInt(fullDuration);
-
-        if (!Number.isFinite(targetQCount) || targetQCount <= 0) {
-          alert("Question count must be a positive number greater than 0.");
-          setLoading(false); processingRef.current = false; return;
-        }
-        if (!Number.isFinite(targetDuration) || targetDuration <= 0) {
-          alert("Duration must be a positive number greater than 0.");
-          setLoading(false); processingRef.current = false; return;
-        }
-        if (targetQCount > 100) { alert("Maximum limit is 100 questions for a single paper flat configuration."); setLoading(false); processingRef.current = false; return; }
-        
-        if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); setLoading(false); processingRef.current = false; return; }
-
-        const flatPaperQuestionsList = await fetchPracticeQuestions({
-          topicOption: fullTopicOption,
-          examPatternId,
-          count: targetQCount,
-          type: fullType,
-          marks: fullMarks,
-          neg: fullNeg,
-          paper
-        });
-        if (flatPaperQuestionsList.length < targetQCount) {
-          alert(`Only ${flatPaperQuestionsList.length} of ${targetQCount} questions were available for "${fullTopicOption.label}".\n\nYou are only charged for the questions in your test.`);
-        }
-
-        finalStructure.time = parseInt(fullDuration);
-        finalStructure.questions = flatPaperQuestionsList.length;
-        finalStructure.hasSectionalTiming = false;
-        finalStructure.questions_list = flatPaperQuestionsList;
-        finalStructure.mode = `${fullType} - Custom paper`;
-      }
-
-      setAiTestDetails(finalStructure);
-
-      // 🧭 Supabase (ai_generated_tests) is now the ONLY place this test's
-      // structure is persisted — IndexedDB was removed because it couldn't
-      // survive a different device/browser, and inconsistent per-page store
-      // definitions had already caused it to silently fail for some users.
-      // This save must succeed before we charge credits or show the summary:
-      // if it fails, there is no fallback copy anywhere, so the run has to
-      // be treated as failed (and the student not charged) rather than
-      // silently producing a test that can never be opened again.
-      await saveGeneratedTestToCloud(
-        generatedTestId,
-        finalStructure.title,
-        collectQuestionIds(finalStructure),
-        finalStructure
-      );
-      paperRef = null; // saved — the server has settled it
-
-      setView('ai-summary');
-    } catch (error) {
-      console.error("Full Test Compilation Error:", error);
-      if (paperRef) await releasePaper(paperRef);
-      alert(`Full Test Compilation Error:\n${error.message}`);
-      setCooldown(15);
-    } finally {
-      setLoading(false);
-      setLoadingMessage('');
-      processingRef.current = false; 
+  const handleGenerateFullTest = (blueprint) => {
+    // Standard Mock Test passes its own blueprint, so it never touches the
+    // Customized Test form. Customized Test calls this with no argument.
+    if (blueprint?.isStandardMock) {
+      return orderTest({
+        kind: 'standard',
+        title: `AI Standard Mock: ${blueprint.title}`,
+        sectionalTiming: blueprint.hasSectionalTiming,
+        sections: blueprint.sections.map(sec => ({
+          source: 'mock', examPatternId: sec.presetPatternId, sectionKey: sec.sectionKey,
+          name: sec.name, time: parseInt(sec.time), count: parseInt(sec.qCount), type: 'Objective',
+          marks: parseFloat(sec.marks), neg: parseFloat(sec.neg)
+        }))
+      });
     }
+
+    if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
+    const examPatternId = (fullExam && fullExam.id) || null;
+    if (fullHasSections) {
+      if (aiSections.length === 0) { alert("Please add at least one section to build the test blueprint."); return; }
+      const noTopic = aiSections.find(sec => !sec.topicOption);
+      if (noTopic) { alert(`Section "${noTopic.name}" has no subject or topic. Please edit it and pick one.`); return; }
+      return orderTest({
+        kind: 'sections',
+        title: `AI Full Mock: ${testTitle}`,
+        sectionalTiming: hasSectionalTiming,
+        sections: aiSections.map(sec => ({
+          ...practiceSource(sec.topicOption, examPatternId),
+          name: sec.name, time: parseInt(sec.time), count: parseInt(sec.qCount), type: sec.type,
+          marks: marksOf(sec.marks, sec.type), neg: parseFloat(sec.neg) || 0
+        }))
+      });
+    }
+
+    if (!fullQCount || !fullDuration) { alert("Please enter the question count and duration."); return; }
+    if (!countAndTimeAreValid(fullQCount, fullDuration)) return;
+    if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); return; }
+    return orderTest({
+      kind: 'flat',
+      title: `AI Full Mock: ${testTitle}`,
+      sections: [{
+        ...practiceSource(fullTopicOption, examPatternId),
+        name: testTitle, time: parseInt(fullDuration), count: parseInt(fullQCount), type: fullType,
+        marks: marksOf(fullMarks, fullType), neg: parseFloat(fullNeg) || 0
+      }]
+    });
   };
 
-  const handleGenerateTopicTest = async () => {
-    if (processingRef.current) return;
+  const marksOf = (value, type) => {
+    const n = parseFloat(value);
+    return Number.isFinite(n) ? n : type === 'Subjective' ? 10 : 2;
+  };
+
+  const countAndTimeAreValid = (count, minutes) => {
+    const n = parseInt(count);
+    const t = parseInt(minutes);
+    if (!Number.isFinite(n) || n <= 0) { alert("Question count must be a positive number greater than 0."); return false; }
+    if (!Number.isFinite(t) || t <= 0) { alert("Duration must be a positive number greater than 0."); return false; }
+    if (n > 100) { alert("Maximum limit is 100 questions for one paper."); return false; }
+    return true;
+  };
+
+  const handleGenerateTopicTest = () => {
     if (!topicExam || !topicExam.displayName.trim()) { alert("Target exam name is mandatory."); return; }
     if (!topicOption) { alert("Please enter a topic and pick it from the list (press Check) to continue."); return; }
     if (!topicQCount || !globalTime) { alert("Please enter the question count and duration."); return; }
-    
-    const targetQCount = parseInt(topicQCount);
-    const targetDuration = parseInt(globalTime);
-
-    if (!Number.isFinite(targetQCount) || targetQCount <= 0) {
-      alert("Question count must be a positive number greater than 0.");
-      return;
-    }
-    if (!Number.isFinite(targetDuration) || targetDuration <= 0) {
-      alert("Duration must be a positive number greater than 0.");
-      return;
-    }
-    if (cooldown > 0) { alert(`Server cooldown active. Please wait ${cooldown} seconds.`); return; }
-    
-    if (targetQCount > 100) {
-      alert("Maximum limit is 100 questions for topic drill modes execution.");
-      return;
-    }
-    
-    processingRef.current = true;
-    setLoading(true);
-    setLoadingMessage("Assembling Drill Tracks Layout...");
-    let paperRef = null; // set once this paper may have been charged
-
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        alert("Your session expired. Please log in again to continue.");
-        setLoading(false); processingRef.current = false; return;
-      }
-
-      const generatedTestId = "AI-TOPIC-" + Date.now();
-      const drillTitle = `AI Drill: ${topicOption.label} (${topicExam.displayName.trim()})`;
-
-      // 💳 Price the drill up front — all questions share one type here.
-      const plannedObjective = topicType === 'Subjective' ? 0 : targetQCount;
-      const plannedSubjective = topicType === 'Subjective' ? targetQCount : 0;
-      if (!(await ensureEnoughCredits(plannedObjective, plannedSubjective))) {
-        setLoading(false); processingRef.current = false; return;
-      }
-      paperRef = generatedTestId;
-
-      const topicQuestionsList = await fetchPracticeQuestions({
-        topicOption,
-        examPatternId: topicExam.id || null, // only an exam picked from our list has an id
-        count: targetQCount,
-        type: topicType,
-        marks: topicMarks,
-        neg: topicNeg,
-        paper: { ref: generatedTestId, objectiveCount: plannedObjective, subjectiveCount: plannedSubjective, label: drillTitle }
-      });
-      if (topicQuestionsList.length < targetQCount) {
-        alert(`Only ${topicQuestionsList.length} of ${targetQCount} questions were available for "${topicOption.label}".\n\nYou are only charged for the questions in your test.`);
-      }
-
-      const topicStructure = {
-        id: generatedTestId,
-        title: drillTitle,
-        time: targetDuration,
-        questions: topicQuestionsList.length,
-        hasSectionalTiming: false,
-        questions_list: topicQuestionsList,
-        mode: `${topicType} - Topic practice`
-      };
-
-      setAiTestDetails(topicStructure);
-
-      // 🧭 Same as the Full Mock path — Supabase is the only persistence,
-      // and it must succeed before the student is charged.
-      await saveGeneratedTestToCloud(
-        generatedTestId,
-        topicStructure.title,
-        collectQuestionIds(topicStructure),
-        topicStructure
-      );
-      paperRef = null; // saved — the server has settled it
-
-      setView('ai-summary');
-    } catch (error) {
-      console.error("AI Generation Error:", error);
-      if (paperRef) await releasePaper(paperRef);
-      alert(`AI Topic Test Generation Error:\n${error.message}`);
-      setCooldown(15);
-    } finally {
-      setLoading(false);
-      setLoadingMessage('');
-      processingRef.current = false; 
-    }
+    if (!countAndTimeAreValid(topicQCount, globalTime)) return;
+    return orderTest({
+      kind: 'topic',
+      title: `AI Drill: ${topicOption.label} (${topicExam.displayName.trim()})`,
+      sections: [{
+        ...practiceSource(topicOption, topicExam.id || null), // only an exam picked from our list has an id
+        name: topicOption.label, time: parseInt(globalTime), count: parseInt(topicQCount), type: topicType,
+        marks: marksOf(topicMarks, topicType), neg: parseFloat(topicNeg) || 0
+      }]
+    });
   };
 
   const handleAddSectionToBlueprint = () => {
@@ -1344,7 +970,7 @@ const AiTests = ({ onStartTest }) => {
             <div style={{ width: '50px', height: '50px', border: '5px solid #f1f5f9', borderTop: `5px solid ${ACCENT}`, borderRadius: '50%', margin: '0 auto 20px auto', animation: 'spin 1s linear infinite' }}></div>
             <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.4rem', margin: 0 }}>Project Infinity AI Lab</h3>
             <p style={{ color: '#64748b', fontSize: '0.92rem', marginTop: '12px', lineHeight: '1.6', fontWeight: '600' }}>
-              {loadingMessage || "Assembling questions datasets layers..."}
+              Sending your order...
             </p>
           </div>
         </div>
@@ -1358,6 +984,9 @@ const AiTests = ({ onStartTest }) => {
               {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
             </div>
           </div>
+          {bannerOrder && (
+            <OrderBanner order={bannerOrder} readyText="Your test is ready" buildingText="Your test is being built" buttonText="Open" busy={openingId === bannerOrder.id} onClick={() => showOrder(bannerOrder)} />
+          )}
           <header className="ai-select-header" style={{ textAlign: 'center', marginBottom: '30px' }}>
             <h1 className="ai-select-title" style={{ fontSize: '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.8px' }}>AI Test Lab</h1>
             <p className="ai-select-subtitle" style={{ color: '#64748b', marginTop: '6px', fontSize: '0.95rem', fontWeight: '500' }}>Choose how you want to practice and prepare with AI</p>
@@ -2149,6 +1778,12 @@ const AiTests = ({ onStartTest }) => {
         </div>
       )}
 
+      {view === 'building' && watchedOrder && (
+        <div style={formWrapper} className="ai-form-wrapper">
+          <BuildingCard order={watchedOrder} title="Your test is being built" note={watchNote} onBack={() => setView('selection')} />
+        </div>
+      )}
+
       {view === 'ai-summary' && (
         <div style={formWrapper} className="ai-form-wrapper">
           <div style={{ ...formCard, maxWidth: '460px', textAlign: 'center' }}>
@@ -2160,6 +1795,9 @@ const AiTests = ({ onStartTest }) => {
               <div style={sumLine}><span>Total Test Scale:</span> <b>{aiTestDetails.questions} Compiled Questions</b></div>
               <div style={sumLine}><span>Cumulative Timer:</span> <strong>{aiTestDetails.time} Allotted Mins</strong></div>
             </div>
+            {summaryNote && (
+              <p data-testid="summary-note" style={{ color: '#92400e', background: '#fef3c7', borderRadius: '8px', padding: '9px 12px', fontSize: '0.8rem', fontWeight: '600', lineHeight: '1.5', margin: '0 0 14px 0' }}>{summaryNote}</p>
+            )}
                        
             <button onClick={() => onStartTest(aiTestDetails)} style={{ ...actionBtn, background: ACCENT, padding: '14px', fontSize: '1rem', marginBottom: '12px', width: '100%', borderRadius: '12px' }}>
               Launch AI Engine Test Portal 

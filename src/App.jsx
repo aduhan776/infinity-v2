@@ -18,6 +18,8 @@ import './App.css';
 import { supabase } from './supabaseClient'; 
 import { deriveUsernameFromEmail } from './utils/authHelpers';
 import { UserDataProvider, useUserData } from './context/UserDataContext';
+import { OrdersProvider } from './context/OrdersContext';
+import NotificationBell from './components/NotificationBell';
 import useBackClose from './hooks/useBackClose';
 import TestRouteGate from './components/TestRouteGate';
 import { grantTestTicket, revokeTestTicket } from './utils/testTicket';
@@ -711,17 +713,11 @@ function AppShell() {
             <div style={{ flex: 1 }} />
 
             <div className="top-bar-actions" style={{ gap: '20px', display: 'flex', alignItems: 'center' }}>
-              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                <button type="button" onClick={() => setShowNotifications(!showNotifications)} style={utilityHeaderIconButton}>
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-                </button>
-                
-                {showNotifications && (
-                  <div style={notificationDropdownCardOverlay}>
-                    No new notifications for now
-                  </div>
-                )}
-              </div>
+              <NotificationBell
+                isOpen={showNotifications}
+                setIsOpen={setShowNotifications}
+                onOpenOrder={(order) => navigate(order.feature === 'ai_labs' ? '/aitests' : '/BrainFeed', { state: { orderId: order.id } })}
+              />
 
               <div className={`user-profile-btn ${activeTab === 'profile' ? 'active-profile' : ''}`} onClick={() => setActiveTab('profile')} style={cleanHeaderProfileContainerNoAvatar}>
                 <div style={initialsProfileCapsuleCircular}>
@@ -853,7 +849,6 @@ const inviteCard = { background: '#f8fafc', padding: '15px', borderRadius: '12px
 const cancelBtn = { flex: 1, padding: '12px', background: '#f1f5f9', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', color: '#475569', fontSize: '0.85rem' };
 const confirmBtn = { flex: 1.5, padding: '12px', background: '#000000', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' };
 const utilityHeaderIconButton = { background: 'none', border: 'none', cursor: 'pointer', padding: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' };
-const notificationDropdownCardOverlay = { position: 'absolute', top: '100%', right: 0, marginTop: '10px', background: '#ffffff', border: '1px solid #e2e8f0', boxShadow: '0 10px 25px rgba(0,0,0,0.06)', borderRadius: '10px', padding: '14px 20px', width: '220px', zIndex: 1000, textAlign: 'center', fontSize: '0.82rem', fontWeight: '600', color: '#64748b', whiteSpace: 'nowrap' };
 const cleanHeaderProfileContainerNoAvatar = { display: 'flex', alignItems: 'center', gap: '10px', background: 'none', border: 'none', padding: 0, cursor: 'pointer' };
 const initialsProfileCapsuleCircular = { width: '32px', height: '32px', background: '#f1f5f9', color: '#475569', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.78rem', fontWeight: '700', border: '1px solid #e2e8f0' };
 const upgradeSectionCard = { background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginTop: 'auto', marginBottom: '16px', textAlign: 'left' };
@@ -867,7 +862,9 @@ const helpLinkActionRow = { display: 'flex', alignItems: 'center', gap: '10px', 
 function App() {
   return (
     <UserDataProvider>
-      <AppShell />
+      <OrdersProvider>
+        <AppShell />
+      </OrdersProvider>
     </UserDataProvider>
   );
 }
