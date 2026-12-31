@@ -9,6 +9,7 @@ import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 import { ReportButton, ReportDialog } from '../components/ReportQuestion';
 import useQuestionReports from '../hooks/useQuestionReports';
 import { reportKey } from '../utils/questionReports';
+import { isPreviewTest, newAttemptId, previewReport, submitAttempt } from '../utils/attempts';
 
 // --- 📱 MOBILE BREAKPOINT DETECTION ---
 const useIsMobile = (breakpoint = 768) => {
@@ -144,7 +145,8 @@ const TestPortal = ({ testData, onExit }) => {
             currentSectionIdx: localDraft.currentSectionIdx || 0,
             markedForReview: localDraft.markedForReview || [],
             rawSeconds: localDraft.raw_seconds,
-            sectionTimeLeft: localDraft.sectionTimeLeft
+            sectionTimeLeft: localDraft.sectionTimeLeft,
+            attemptId: localDraft.attemptId
           });
           setIsResolving(false);
           return;
@@ -176,7 +178,8 @@ const TestPortal = ({ testData, onExit }) => {
               currentSectionIdx: meta.currentSectionIdx || 0,
               markedForReview: meta.markedForReview || [],
               rawSeconds: row.raw_seconds,
-              sectionTimeLeft: meta.sectionTimeLeft
+              sectionTimeLeft: meta.sectionTimeLeft,
+              attemptId: meta.attemptId
             });
             setIsResolving(false);
             return;
@@ -211,7 +214,7 @@ const TestPortal = ({ testData, onExit }) => {
 
         // Otherwise treat it as a mock_tests / Test Series id — fetch stripped
         // (no answers) since this is a fresh/reattempt load, not a review.
-        const res = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(urlTestId)}&reveal=false`);
+        const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(urlTestId)}`);
         const json = await res.json();
         if (cancelled) return;
         if (json.success && json.test) {
@@ -296,6 +299,13 @@ const TestPortal = ({ testData, onExit }) => {
   const fileInputRef = useRef(null);
 
   const isSubmittingRef = useRef(false);
+  const [submitNote, setSubmitNote] = useState(''); // progress line on the "Submitting" overlay
+  // The clock submits the test once. If that fails (no connection), it must not
+  // fire again every second: the student then submits by hand.
+  const timeIsUpRef = useRef(false);
+  // Id of this test run (see utils/attempts.js). Set once the paper is loaded:
+  // the id from the autosave / draft that is resumed, otherwise a new one.
+  const attemptIdRef = useRef(null);
   // Set true only by a genuine submit or Save-for-Later — used by the
   // unmount cleanup below to know autosave was already handled, so it
   // doesn't need to (and shouldn't) also try to clear it again.
@@ -358,13 +368,9 @@ const TestPortal = ({ testData, onExit }) => {
   const [globalTimeLeft, setGlobalTimeLeft] = useState(
     data.rawSeconds !== undefined && data.rawSeconds !== null ? data.rawSeconds : (data.time || 180) * 60
   );
-  const [sectionTimeLeft, setSectionTimeLeft] = useState(() => {
-    if (data.sectionTimeLeft !== undefined && data.sectionTimeLeft !== null) return data.sectionTimeLeft;
-    if (hasSections && isSectionalTimed && data.sections[0]) {
-      return data.sections[0].time * 60;
-    }
-    return (data.time || 180) * 60;
-  });
+  // The section clock at the start of a fresh test.
+  const firstSectionSeconds = () => (hasSections && isSectionalTimed ? data.sections[0].time : (data.time || 180)) * 60;
+  const [sectionTimeLeft, setSectionTimeLeft] = useState(() => data.sectionTimeLeft ?? firstSectionSeconds());
 
   // --- STOPWATCH STATES ---
   const [timeTracker, setTimeTracker] = useState({}); 
@@ -397,10 +403,11 @@ const TestPortal = ({ testData, onExit }) => {
       // trusted on a genuine same-tab reload — see note above.
       const autosaved = isSameTabReload ? readAutosave(data.id) : null;
       if (autosaved) {
+        attemptIdRef.current = autosaved.attemptId || newAttemptId(data.id);
         setAnswers(autosaved.answers || {});
         setUploads(autosaved.uploads || {});
         setGlobalTimeLeft(autosaved.rawSeconds !== undefined && autosaved.rawSeconds !== null ? autosaved.rawSeconds : globalTimeLeft);
-        setSectionTimeLeft(autosaved.sectionTimeLeft !== undefined ? autosaved.sectionTimeLeft : sectionTimeLeft);
+        setSectionTimeLeft(autosaved.sectionTimeLeft ?? firstSectionSeconds());
         setCurrentSectionIdx(autosaved.currentSectionIdx || 0);
         setCurrentQ(autosaved.lastIndex || 0);
         setTimeTracker(autosaved.timeTracker || {});
@@ -421,21 +428,23 @@ const TestPortal = ({ testData, onExit }) => {
       // passed in directly via testData — this is what Library's "Resume
       // Session" button now provides straight from IndexedDB.
       const sourceDraft = currentDraft || (data.status === 'draft' ? data : null);
+      attemptIdRef.current = sourceDraft?.attemptId || newAttemptId(data.id);
       if (sourceDraft) {
         setAnswers(sourceDraft.answers || {});
         setUploads(sourceDraft.uploads || {});
         setGlobalTimeLeft(sourceDraft.rawSeconds !== undefined && sourceDraft.rawSeconds !== null ? sourceDraft.rawSeconds : globalTimeLeft);
-        setSectionTimeLeft(sourceDraft.sectionTimeLeft !== undefined ? sourceDraft.sectionTimeLeft : sectionTimeLeft);
+        setSectionTimeLeft(sourceDraft.sectionTimeLeft ?? firstSectionSeconds());
         setCurrentSectionIdx(sourceDraft.currentSectionIdx || 0);
         setCurrentQ(sourceDraft.lastIndex || 0);
         setTimeTracker(sourceDraft.timeTracker || {});
         setMarkedForReview(sourceDraft.markedForReview || []);
       } else {
-        // 🐛 FIX: no autosave, no draft — a genuinely fresh start. globalTimeLeft
-        // was initialized off the fallback placeholder data on first render
-        // (before fetch-by-id resolved), so it needs to be corrected to the
-        // real test's duration now that data.id/data.time are the real values.
+        // 🐛 FIX: no autosave, no draft — a genuinely fresh start. Both clocks
+        // were initialized off the fallback placeholder data on first render
+        // (before fetch-by-id resolved), so they need to be corrected to the
+        // real test's times now that data is the real paper.
         setGlobalTimeLeft(data.rawSeconds !== undefined && data.rawSeconds !== null ? data.rawSeconds : (data.time || 180) * 60);
+        setSectionTimeLeft(firstSectionSeconds());
       }
     } catch (e) {
       console.error("Failed to parse local draft backup:", e);
@@ -533,6 +542,7 @@ const TestPortal = ({ testData, onExit }) => {
       markedForReview: markedForReview,
       rawSeconds: snapshot.globalTimeLeft,
       sectionTimeLeft: snapshot.sectionTimeLeft,
+      attemptId: attemptIdRef.current,
     };
   }, [data.id, currentQ, markedForReview]);
 
@@ -576,7 +586,8 @@ const TestPortal = ({ testData, onExit }) => {
         questions_list: data.questions_list,
         sections: data.sections,
         hasSectionalTiming: data.hasSectionalTiming,
-        mode: data.mode
+        mode: data.mode,
+        attemptId: attemptIdRef.current
       });
     } catch (e) {
       console.error("Background draft write failed:", e);
@@ -599,11 +610,11 @@ const TestPortal = ({ testData, onExit }) => {
     if (stateRef.current.isSubmitting) return;
     const snapshot = stateRef.current;
     try {
-      await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/save-draft`, {
+      const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/save-draft`, {
         method: 'POST',
         body: JSON.stringify({
-          id: data.id,
           testId: data.id,
+          attemptId: attemptIdRef.current,
           title: data.title,
           timeLeft: Math.floor(snapshot.globalTimeLeft / 60),
           rawSeconds: snapshot.globalTimeLeft,
@@ -621,6 +632,10 @@ const TestPortal = ({ testData, onExit }) => {
           hasSectionalTiming: data.hasSectionalTiming
         })
       });
+      // Resumed from an old draft whose test was submitted meanwhile (another
+      // device): this is a new run, so it needs its own id.
+      const saved = await res.json();
+      if (saved.skipped && !stateRef.current.isSubmitting) attemptIdRef.current = newAttemptId(data.id);
     } catch (e) {
       console.warn("Cloud draft sync failed (non-blocking, IndexedDB copy still current):", e);
     }
@@ -725,7 +740,8 @@ const TestPortal = ({ testData, onExit }) => {
       questions_list: data.questions_list,
       sections: data.sections,
       hasSectionalTiming: data.hasSectionalTiming,
-      mode: data.mode
+      mode: data.mode,
+      attemptId: attemptIdRef.current
     };
 
     let localStorageSaveFailed = false;
@@ -781,7 +797,15 @@ const TestPortal = ({ testData, onExit }) => {
     }
   };
 
-  const handleSectionTimeout = useCallback(() => {
+  const submitBecauseTimeIsUp = () => {
+    if (timeIsUpRef.current) return;
+    timeIsUpRef.current = true;
+    handleFinalSubmit();
+  };
+
+  // Moves on to the next section; after the last one the test is submitted.
+  // byClock: the time ran out. Otherwise the student ended the section by hand.
+  const handleSectionTimeout = useCallback((byClock = false) => {
     if (!hasSections) return;
     const nextSectionIdx = stateRef.current.currentSectionIdx + 1;
     if (nextSectionIdx < data.sections.length) {
@@ -790,406 +814,89 @@ const TestPortal = ({ testData, onExit }) => {
       setCurrentSectionIdx(nextSectionIdx);
       setSectionTimeLeft(data.sections[nextSectionIdx].time * 60);
       if (firstQOfNextSec >= 0) setCurrentQ(firstQOfNextSec);
+    } else if (byClock) {
+      submitBecauseTimeIsUp();
     } else {
       handleFinalSubmit();
     }
   }, [data, hasSections]);
 
+  // 📤 Photos of written answers go to the private bucket first; the server gets
+  // only their paths. A photo that is already there (sent from the phone by QR,
+  // or uploaded before a submit that failed) is not sent a second time.
+  const uploadAnswerPhotos = async (uploadsByQuestion) => {
+    const stored = {};
+    for (const [qKey, files] of Object.entries(uploadsByQuestion)) {
+      for (const [fileIdx, file] of (files || []).entries()) {
+        let path = file.path;
+        if (!path) {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (!session?.user) throw new Error("Your session expired. Please sign in again.");
+          const photo = await (await fetch(file.url)).blob(); // file.url is a data: URL
+          const safeName = (file.name || 'photo').replace(/[^a-zA-Z0-9._-]/g, '_');
+          path = `${session.user.id}/${attemptIdRef.current}/${qKey}_${fileIdx}_${Date.now()}_${safeName}`;
+          const { error } = await supabase.storage
+            .from('subjective-uploads')
+            .upload(path, photo, { contentType: file.type || photo.type });
+          if (error) {
+            console.error("Photo upload failed:", path, error);
+            throw new Error(`The photo of question ${Number(qKey) + 1} could not be uploaded.`);
+          }
+          const uploadedPath = path;
+          setUploads(prev => ({ ...prev, [qKey]: (prev[qKey] || []).map((f, i) => (i === fileIdx ? { ...f, path: uploadedPath } : f)) }));
+        }
+        (stored[qKey] ||= []).push({ name: file.name, type: file.type, path });
+      }
+    }
+    return stored;
+  };
+
+  // 📝 SUBMIT. The server marks the test and saves the attempt; the score and
+  // the right answers come back only after that (utils/attempts.js). Until then
+  // nothing is deleted here: if anything fails, the test stays open with all
+  // answers and the student can submit again without making a second attempt.
   const handleFinalSubmit = useCallback(async () => {
     if (isSubmittingRef.current) return;
     isSubmittingRef.current = true;
-
-    // 🐛 FIX: this used to only block the screen (setIsSubmitting(true)) when
-    // the test had subjective questions to evaluate — a purely objective
-    // test never got the overlay, so the Submit button visually did
-    // nothing while grading was actually happening in the background. That
-    // looked like "submit isn't working," and made it easy to press it
-    // multiple times in a row (isSubmittingRef guards against that, but the
-    // user had no visual feedback that anything was happening at all).
-    // The overlay should show immediately for every submit, objective or not.
     setIsSubmitting(true);
     setShowSummary(false);
 
-    const snapshot = stateRef.current;
-    const evaluatedQuestions = [...snapshot.questions];
-
-    // 🎯 Needed to log attempts back to the shared question pool ledger.
-    // Non-blocking by design elsewhere below — if this comes back null
-    // (session hiccup), ledger logging is simply skipped, test submission
-    // itself is never blocked by this.
-    let studentId = null;
+    const { answers: given, uploads: photos, timeTracker: times, globalTimeLeft: rawSeconds, questions: paper } = stateRef.current;
+    let report;
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      studentId = user ? user.id : null;
-    } catch (authErr) {
-      console.warn("Could not resolve student id for ledger logging (non-blocking):", authErr);
-    }
-
-    let objectiveCalculatedScore = 0;
-    let correctCount = 0;
-    let incorrectCount = 0;
-
-    // Generated early — used both as the idempotency key for batch
-    // subjective evaluation below, AND as the storage-path prefix for
-    // uploaded images, AND as the final attemptId for the cloud row.
-    const uniqueAttemptTimestampId = new Date().getTime();
-    const attemptIdForUpload = data.id + "_" + uniqueAttemptTimestampId;
-
-    // 📤 Upload subjective answer images to Supabase Storage (private bucket)
-    // FIRST — before evaluation — so the batch evaluation call below can
-    // reference each image by its storage PATH (the backend turns that
-    // into a short-lived signed URL for Gemini) instead of sending raw
-    // base64 inline, which bloats the request for no benefit.
-    const optimizedLocalUploads = {};
-    for (const qKey of Object.keys(snapshot.uploads)) {
-      const filesForQ = snapshot.uploads[qKey] || [];
-      const uploadedMeta = [];
-      for (let fi = 0; fi < filesForQ.length; fi++) {
-        const file = filesForQ[fi];
-
-        // 📱 Photos sent from the phone via QR are already sitting in the
-        // bucket — they carry their storage path, so reuse it rather than
-        // pushing the same bytes up a second time.
-        if (file.path) {
-          uploadedMeta.push({ name: file.name, type: file.type, path: file.path });
-          continue;
-        }
-
-        try {
-          // file.url is a base64 data URL (e.g. "data:image/png;base64,...").
-          const matches = /^data:(.+);base64,(.*)$/.exec(file.url || '');
-          if (!matches) {
-            uploadedMeta.push({ name: file.name, type: file.type, path: null });
-            continue;
-          }
-          const mimeType = matches[1];
-          const base64Data = matches[2];
-          const byteChars = atob(base64Data);
-          const byteNumbers = new Array(byteChars.length);
-          for (let bi = 0; bi < byteChars.length; bi++) byteNumbers[bi] = byteChars.charCodeAt(bi);
-          const byteArray = new Uint8Array(byteNumbers);
-          const blob = new Blob([byteArray], { type: mimeType });
-
-          const safeName = (file.name || `upload_${fi}`).replace(/[^a-zA-Z0-9._-]/g, '_');
-          const storagePath = `${studentId}/${attemptIdForUpload}/${qKey}_${fi}_${safeName}`;
-
-          const { error: uploadErr } = await supabase.storage
-            .from('subjective-uploads')
-            .upload(storagePath, blob, { contentType: mimeType, upsert: true });
-
-          if (uploadErr) {
-            console.error("Image upload failed for", storagePath, uploadErr);
-            uploadedMeta.push({ name: file.name, type: file.type, path: null });
-          } else {
-            uploadedMeta.push({ name: file.name, type: file.type, path: storagePath });
-          }
-        } catch (uploadEx) {
-          console.error("Image upload exception:", uploadEx);
-          uploadedMeta.push({ name: file.name, type: file.type, path: null });
-        }
-      }
-      optimizedLocalUploads[qKey] = uploadedMeta;
-    }
-
-    // 📝 Batch subjective evaluation — collect every attempted Subjective
-    // question first, then send them to the backend in chunks of at most
-    // BATCH_SIZE_LIMIT (10, matching the backend's cap) instead of firing
-    // one Gemini call per question. A test with, say, 25 Subjective
-    // questions becomes 3 batch calls (10+10+5) instead of 25 individual
-    // ones — much friendlier to both cost and rate-limiting.
-    const BATCH_SIZE_LIMIT = 10;
-    const subjectiveIndices = [];
-    evaluatedQuestions.forEach((q, i) => {
-      if (q.type === 'Subjective' && (snapshot.answers[i] || (snapshot.uploads[i] && snapshot.uploads[i].length > 0))) {
-        subjectiveIndices.push(i);
-      }
-    });
-
-    for (let chunkStart = 0; chunkStart < subjectiveIndices.length; chunkStart += BATCH_SIZE_LIMIT) {
-      const chunkIndices = subjectiveIndices.slice(chunkStart, chunkStart + BATCH_SIZE_LIMIT);
-
-      const questionsPayload = chunkIndices.map(i => {
-        const q = evaluatedQuestions[i];
-        // Reference the already-uploaded Storage paths (from optimizedLocalUploads)
-        // instead of raw base64 — the backend will turn each path into a
-        // short-lived signed URL for Gemini to fetch directly.
-        const uploadedFiles = (optimizedLocalUploads[i] || [])
-          .filter(f => f.path)
-          .map(f => ({ path: f.path, type: f.type }));
-        return {
-          questionId: q.id,
-          question: q.question,
-          userAnswer: snapshot.answers[i] || "",
-          uploadedFiles,
-          maxMarks: parseFloat(String(q.marks || '10').replace('+', '')) || 10
-        };
-      });
-
-      try {
-        const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/evaluate-subjective`, {
-          method: 'POST',
-          body: JSON.stringify({
-            attemptId: attemptIdForUpload,
-            testTitle: data.title,
-            questions: questionsPayload
-          })
-        });
-
-        const resData = await res.json();
-        if (resData.success && Array.isArray(resData.evaluations)) {
-          const evalById = new Map(resData.evaluations.map(e => [String(e.questionId), e]));
-          chunkIndices.forEach(i => {
-            const q = evaluatedQuestions[i];
-            const evalEntry = evalById.get(String(q.id));
-            if (evalEntry) {
-              evaluatedQuestions[i] = {
-                ...q,
-                score_given: parseFloat(evalEntry.score_given) || 0,
-                ai_evaluation: evalEntry.ai_evaluation
-              };
-            }
-          });
-        } else {
-          throw new Error(resData.error || "Evaluation layer breakdown.");
-        }
-      } catch (err) {
-        setIsSubmitting(false);
-        isSubmittingRef.current = false;
-        alert("Busy server, failed to submit test responses. Please try again.");
-        return;
-      }
-    }
-
-
-    // 🔒 Secure Test Delivery: this question set never received answers
-    // from the server, so grading MUST happen server-side. We send back
-    // EVERY Objective question (including skipped ones, with a null
-    // selectedOptionIndex) so the analysis screen can still reveal the
-    // right answer even for questions the student didn't attempt — the
-    // backend only counts actually-attempted ones toward score/stats.
-    const objectiveAnswersPayload = [];
-    evaluatedQuestions.forEach((q, i) => {
-      if (q.type === 'Objective') {
-        const userAnswer = snapshot.answers[i];
-        const wasAttempted = userAnswer !== undefined && userAnswer !== null && userAnswer !== "";
-        objectiveAnswersPayload.push({
-          questionId: q.id,
-          selectedOptionIndex: wasAttempted ? parseInt(userAnswer) : null,
-          marks: q.marks,
-          neg: q.neg
+      if (isPreviewTest(data.id)) {
+        report = previewReport({ test: data, questions: paper, answers: given, timeTracker: times, rawSeconds });
+      } else {
+        const storedPhotos = await uploadAnswerPhotos(photos);
+        const written = paper.flatMap((q, index) => (q.type === 'Subjective' && (String(given[index] || '').trim() || storedPhotos[index])
+          ? [{ index, answer: given[index] || '', files: storedPhotos[index] || [] }]
+          : []));
+        attemptIdRef.current ||= newAttemptId(data.id);
+        report = await submitAttempt({
+          attemptId: attemptIdRef.current, testId: data.id, answers: given, uploads: storedPhotos,
+          timeTracker: times, rawSeconds, written, onProgress: setSubmitNote
         });
       }
-    });
-
-    let gradingResultsById = {};
-    if (objectiveAnswersPayload.length > 0) {
-      try {
-        const gradeRes = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/grade-test`, {
-          method: 'POST',
-          body: JSON.stringify({
-            testId: data.id,
-            answers: objectiveAnswersPayload
-          })
-        });
-        const gradeData = await gradeRes.json();
-        if (!gradeData.success) throw new Error(gradeData.error || "Grading failed.");
-
-        gradeData.results.forEach(r => {
-          gradingResultsById[String(r.questionId)] = r;
-        });
-        objectiveCalculatedScore += gradeData.totalScore;
-        correctCount += gradeData.correctCount;
-        incorrectCount += gradeData.incorrectCount;
-      } catch (err) {
-        setIsSubmitting(false);
-        isSubmittingRef.current = false;
-        alert("Busy server, failed to grade your test. Please try submitting again.");
-        return;
-      }
-    }
-
-    // Merge server-verified correctness/explanation back into each question
-    // object — this keeps evaluatedQuestions/finalReport's SHAPE identical
-    // to before, so AnalysisPortal and everything downstream needs no changes.
-    evaluatedQuestions.forEach((q, i) => {
-      if (q.type === 'Objective') {
-        const result = gradingResultsById[String(q.id)];
-        if (result) {
-          evaluatedQuestions[i] = {
-            ...q,
-            correct: result.correctOptionIndex,
-            explanation: result.explanation || q.explanation
-          };
-        }
-      }
-    });
-
-    let finalAggregateScore = objectiveCalculatedScore;
-    evaluatedQuestions.forEach(q => {
-      if (q.type === 'Subjective' && q.score_given !== undefined) {
-        finalAggregateScore += q.score_given;
-      }
-    });
-
-    const totalObjectiveAttempted = correctCount + incorrectCount;
-    const finalAccuracyRate = totalObjectiveAttempted > 0 ? Math.round((correctCount / totalObjectiveAttempted) * 100) : 0;
-    const finalScoreString = finalAggregateScore.toFixed(2);
-
-    // 🌐 Cross-device reconstruction support (AI Labs tests only — Test
-    // Series tests reconstruct via the mock_tests join instead and don't
-    // need this). question_ids is order-matched to evaluatedQuestions, which
-    // is order-matched to snapshot.answers (both indexed by question position
-    // in the paper), so AnalysisPortal can pair answers[i] with
-    // question_ids[i] without needing to change the answers format itself.
-    const questionIdsForCloud = evaluatedQuestions.map(q => q.id || null);
-
-    // subjective_results: marks + AI remark only, no images (images stay
-    // local-only by design to save cloud storage).
-    const subjectiveResultsForCloud = evaluatedQuestions
-      .filter(q => q.type === 'Subjective' && q.score_given !== undefined)
-      .map(q => ({
-        question_id: q.id,
-        marks_awarded: q.score_given,
-        ai_remark: q.ai_evaluation || null
-      }));
-
-    const finalReport = {
-      id: data.id,
-      attemptId: attemptIdForUpload,
-      title: data.title,
-      date: new Date().toLocaleDateString('en-GB'),
-      score: finalScoreString, 
-      accuracy: finalAccuracyRate, 
-      timeLeft: snapshot.globalTimeLeft,
-      timeTracker: snapshot.timeTracker,
-      answers: snapshot.answers,
-      uploads: optimizedLocalUploads, 
-      questions: evaluatedQuestions,
-      status: 'submitted',
-      time: data.time || 180 
-    };
-
-    // 🧹 Draft cleanup — the in-progress draft (saved under the ORIGINAL
-    // test id, status:'draft') is no longer needed once submitted. We do
-    // NOT write a new permanent IndexedDB record here anymore — the cloud
-    // insert below is now the single source of truth for a submitted
-    // attempt, matching AnalysisPortal's fully cloud-based resolution path.
-    // IndexedDB is only used as a last-resort fallback if the cloud insert
-    // itself fails (e.g. no network at the moment of submit) — otherwise
-    // the attempt would be lost entirely.
-    try {
-      await deleteFromLocalStore("test_sessions", data.id);
     } catch (err) {
-      console.error("Local draft cleanup fault (non-blocking):", err);
+      console.error("Submit failed:", err);
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+      setSubmitNote('');
+      alert(`Your test is not submitted yet.\n\n${err.message}\n\nYour answers are safe on this page. Please submit again.`);
+      return;
     }
 
-    // 🧹 Same cleanup, cloud side — the draft row (id: data.id, status:
-    // 'draft') is a DIFFERENT row from the submitted attempt about to be
-    // inserted below (that uses finalReport.attemptId as its id), so it
-    // won't be overwritten automatically and must be deleted explicitly, or
-    // it would keep showing up as a paused draft in Library forever.
-    // Best-effort/non-blocking: a leftover draft row is a cosmetic issue,
-    // never worth failing the submission over.
+    // Saved. The server has removed the paused copy of this test; now the copies on this device.
+    intentionalExitRef.current = true;
+    clearAutosave(data.id);
+    deleteFromLocalStore("test_sessions", data.id).catch(err => console.warn("Local draft cleanup failed:", err));
     try {
-      await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/drafts/${encodeURIComponent(data.id)}`, {
-        method: 'DELETE'
-      });
-    } catch (err) {
-      console.warn("Cloud draft cleanup failed (non-blocking):", err);
-    }
-
-    // 🌐 Cloud sync — this is now the ONLY permanent record of a submitted
-    // attempt. Images are uploaded to Supabase Storage separately (see
-    // uploadPendingImages), so `uploads` here holds public URLs, not raw
-    // file data — safe and lightweight to store in the row itself.
-    // Best-effort with a fallback: if this fails, we keep the local copy
-    // as a safety net so the student's attempt isn't silently lost.
-    let cloudSyncSucceeded = false;
-    if (studentId) {
-      try {
-        await supabase.from('test_sessions').insert({
-          id: finalReport.attemptId,
-          test_id: data.id,
-          user_id: studentId,
-          title: data.title,
-          status: 'submitted',
-          score: finalScoreString,
-          accuracy: finalAccuracyRate,
-          time_left: Math.floor(snapshot.globalTimeLeft / 60),
-          raw_seconds: snapshot.globalTimeLeft,
-          answers: snapshot.answers,
-          uploads: optimizedLocalUploads,
-          time_tracker: snapshot.timeTracker,
-          question_ids: questionIdsForCloud,
-          subjective_results: subjectiveResultsForCloud
-        });
-        cloudSyncSucceeded = true;
-
-        // 🆕 AI Labs tests are also stored server-side as an unattempted
-        // placeholder row keyed by the generated testId, so the student can
-        // see which generated tests they still haven't taken. Now that this
-        // attempt has been recorded, flip that placeholder. Only applies to
-        // AI Labs tests (their ids carry the AI- prefix); curated Test Series
-        // tests have no such placeholder. Best-effort — a failure here only
-        // affects that "not yet attempted" list, never the attempt itself.
-        if (typeof data.id === 'string' && data.id.startsWith('AI-')) {
-          try {
-            await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/mark-attempted`, {
-              method: 'POST',
-              body: JSON.stringify({ testId: data.id })
-            });
-          } catch (markErr) {
-            console.warn("Could not mark generated test as attempted:", markErr);
-          }
-        }
-      } catch (cloudErr) {
-        console.warn("Cloud test session sync failed:", cloudErr);
-      }
-    }
-
-    // 🛟 Fallback safety net: ONLY if the cloud insert above did not
-    // succeed (no network, transient error, etc.) do we fall back to
-    // saving the full record locally — so the student's attempt is never
-    // silently lost. In the normal/expected case (cloud succeeds), nothing
-    // is written to IndexedDB here at all.
-    if (!cloudSyncSucceeded) {
-      try {
-        await saveToLocalStore("test_sessions", {
-          id: finalReport.attemptId,
-          test_id: data.id,
-          title: data.title,
-          status: 'submitted',
-          score: finalScoreString,
-          accuracy: finalAccuracyRate,
-          time_left: Math.floor(snapshot.globalTimeLeft / 60),
-          raw_seconds: snapshot.globalTimeLeft,
-          answers: snapshot.answers,
-          uploads: optimizedLocalUploads,
-          time_tracker: snapshot.timeTracker,
-          created_at: uniqueAttemptTimestampId
-        });
-      } catch (err) {
-        console.error("Local fallback save also failed:", err);
-      }
-    }
-
-    try {
-      const history = JSON.parse(localStorage.getItem('infinity_test_history')) || [];
-      history.unshift(finalReport);
-      localStorage.setItem('infinity_test_history', JSON.stringify(history));
-      
       const drafts = JSON.parse(localStorage.getItem('infinity_saved_for_later')) || [];
       localStorage.setItem('infinity_saved_for_later', JSON.stringify(drafts.filter(d => d.id !== data.id)));
-
-      // 🧭 STEP C: clean submit — autosave has served its purpose, clear it.
-      intentionalExitRef.current = true;
-      clearAutosave(data.id);
     } catch (e) {
-      console.error(e);
+      console.warn("Saved-for-later cleanup failed:", e);
     }
-
-    setIsSubmitting(false);
-    onExit(finalReport);
+    onExit(report); // leaves this page, so the overlay stays until then
   }, [data, onExit]);
 
   useEffect(() => {
@@ -1199,7 +906,7 @@ const TestPortal = ({ testData, onExit }) => {
       setGlobalTimeLeft(prev => {
         if (prev <= 1) {
           clearInterval(timer);
-          handleFinalSubmit();
+          submitBecauseTimeIsUp();
           return 0;
         }
         return prev - 1;
@@ -1208,7 +915,7 @@ const TestPortal = ({ testData, onExit }) => {
       if (isSectionalTimed) {
         setSectionTimeLeft(prevSec => {
           if (prevSec <= 1) {
-            handleSectionTimeout();
+            handleSectionTimeout(true);
             return 0;
           }
           return prevSec - 1;
@@ -1622,7 +1329,7 @@ const TestPortal = ({ testData, onExit }) => {
             <div style={styles.spinner}></div>
             <h3 style={{ color: '#000000', fontWeight: '900', marginTop: '22px', marginBottom: '8px', fontSize: '1.25rem' }}>Submitting your test...</h3>
             <p style={{ color: '#64748b', fontSize: '0.86rem', fontWeight: '500', margin: 0, lineHeight: '1.5' }}>
-              Please wait while we grade your responses. This will only take a moment — don't close this window.
+              {submitNote || "Please wait while we grade your responses. This will only take a moment."} Don't close this window.
             </p>
           </div>
         </div>

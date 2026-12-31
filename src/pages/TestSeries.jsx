@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient'; 
 import useAdmin from '../hooks/useAdmin'; // 🎯 Custom Hook Linked
 import useBackClose from '../hooks/useBackClose';
+import { authFetch } from '../utils/apiClient';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
@@ -99,9 +100,8 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
               answers: row.answers || {},
               uploads: row.uploads || {},
               timeTracker: row.time_tracker || {},
-              // 🔒 Question content is intentionally NOT embedded here anymore —
-              // it's fetched on-demand (with answers revealed) only when
-              // "Detailed Review" is actually clicked, via handleViewDetailedReview.
+              // 🔒 No question content here: "Detailed Review" opens the analysis
+              // page, which loads this attempt with its answers by its id.
               hasSectionalTiming: cloudMatch.has_sectional_timing || false,
               mode: cloudMatch.category_name || "Standard",
               time: cloudMatch.time || 180
@@ -254,7 +254,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
                   </div>
                   <button 
                     type="button"
-                    onClick={() => handleViewDetailedReview(attempt)} 
+                    onClick={() => onViewAnalysis(attempt)} 
                     style={{
                       background: ACCENT,
                       color: '#ffffff',
@@ -390,26 +390,11 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
     setExpandedTestAttempts(prev => ({ ...prev, [testId] : !prev[testId] }));
   };
 
-  // 🔒 Flattens sectional (sections[].questions) or flat (questions_list)
-  // shape into one array — same flattening TestPortal/AnalysisPortal expect.
-  const flattenTestQuestions = (test) => {
-    if (Array.isArray(test.sections) && test.sections.length > 0) {
-      let flat = [];
-      test.sections.forEach((sec, secIdx) => {
-        if (Array.isArray(sec.questions)) {
-          sec.questions.forEach(q => flat.push({ ...q, sectionIndex: secIdx, sectionName: sec.name, sectionTime: sec.time }));
-        }
-      });
-      return flat;
-    }
-    return test.questions_list || [];
-  };
-
   // 🔒 "Secure Test Delivery": fetches the test WITHOUT answers, right
   // before actually starting/reattempting it.
   const handleStartTest = async (test) => {
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(test.id)}&reveal=false`);
+      const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(test.id)}`);
       const data = await res.json();
       if (!data.success) {
         alert(data.error || "Could not load this test right now. Please try again.");
@@ -419,28 +404,6 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
     } catch (err) {
       console.error("Failed to load test for attempt:", err);
       alert("Network error — could not load the test. Please check your connection.");
-    }
-  };
-
-  // 🔒 Post-hoc review of an ALREADY-completed attempt — full answers are
-  // fine to reveal here, the student already finished this attempt.
-  const handleViewDetailedReview = async (attempt) => {
-    try {
-      const res = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(attempt.id)}&reveal=true`);
-      const data = await res.json();
-      if (!data.success) {
-        alert(data.error || "Could not load this attempt's review right now.");
-        return;
-      }
-      onViewAnalysis({
-        ...attempt,
-        questions: flattenTestQuestions(data.test),
-        questions_list: flattenTestQuestions(data.test),
-        sections: data.test.sections || null
-      });
-    } catch (err) {
-      console.error("Failed to load test for review:", err);
-      alert("Network error — could not load the review. Please check your connection.");
     }
   };
 

@@ -108,15 +108,11 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
             answers: row.answers || {},
             uploads: row.uploads || {},
             timeTracker: row.time_tracker || {},
-            // Test Series tests get their question list from the mock_tests
-            // join; AI Labs tests carry no full snapshot here (Supabase
-            // never stores raw question text for submitted rows), so
-            // question_ids/subjective_results are passed through instead —
-            // AnalysisPortal reconstructs those from question_pool.
-            questions: cloudMatch.questions_list || [],
+            // No questions for "Detailed Review": the analysis page loads the
+            // attempt with its paper and answers from the server by its id.
+            // questions_list is only for "Reattempt Test" and only filled for
+            // admins; for everybody else TestPortal loads the paper by id.
             questions_list: cloudMatch.questions_list || [],
-            question_ids: row.question_ids || [],
-            subjective_results: row.subjective_results || [],
             sections: cloudMatch.sections || null,
             hasSectionalTiming: cloudMatch.has_sectional_timing || false,
             mode: cloudMatch.category_name || row.title || "Standard",
@@ -143,6 +139,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
             timeLeft: row.time_left || 0,
             rawSeconds: row.raw_seconds,
             sectionTimeLeft: meta.sectionTimeLeft,
+            attemptId: meta.attemptId, // the paused run goes on under its own id
             date: row.created_at ? new Date(row.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : "Recent",
             answers: row.answers || {},
             uploads: row.uploads || {},
@@ -237,7 +234,8 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
     }
 
     if (category === 'history') {
-      if (window.confirm("Bhai, kya tu sach mein is test history record ko permanently mitaana chahta hai?")) {
+      const isRanked = attemptedHistory.some(item => item.attemptId === attemptId && !String(item.id).startsWith('AI-')); // Test Series
+      if (window.confirm(`Delete this attempt from your history? This cannot be undone.${isRanked ? "\n\nYour rank in this test stays as it is." : ''}`)) {
         try {
           const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/history/${encodeURIComponent(attemptId)}`, {
             method: 'DELETE'
@@ -246,7 +244,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           if (!resData.success) throw new Error(resData.error || "Delete failed");
           setAttemptedHistory(attemptedHistory.filter(item => item.attemptId !== attemptId));
           if (selectedItem && selectedItem.attemptId === attemptId) setSelectedItem(null);
-          alert("Success: Evaluation record permanently erased.");
+          alert("The attempt was deleted from your history.");
         } catch (err) {
           alert("Delete Failure: Could not reach the server.");
         }

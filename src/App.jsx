@@ -268,15 +268,11 @@ function AppShell() {
     const params = new URLSearchParams(window.location.search);
     const sharedAttemptId = params.get('attemptId');
     const sharedTestId = params.get('testId');
+    // Whole test reports used to be kept here and filled up the browser storage
+    // that autosave needs. Attempts are read from the server now.
+    try { localStorage.removeItem('infinity_test_history'); } catch { /* storage blocked: nothing to clean up */ }
     if (sharedAttemptId) {
-      const history = JSON.parse(localStorage.getItem('infinity_test_history')) || [];
-      const sharedTest = history.find(t => t.attemptId === sharedAttemptId);
-      if (sharedTest) {
-        setTestResults(sharedTest);
-      }
-      // Navigate to the real route regardless of whether it was found in
-      // local history — AnalysisPortal's own fetch-by-id resolution (cloud
-      // fallback) can still find it even if this device's local history doesn't.
+      // AnalysisPortal loads the attempt by its id.
       navigate('/analysis-portal/' + encodeURIComponent(sharedAttemptId), { replace: true });
     } 
     else if (sharedTestId) {

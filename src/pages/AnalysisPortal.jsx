@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import LatexText from '../components/LatexText'; 
-import { getFromLocalStore, saveToLocalStore } from '../utils/localDb';
+import { isPreviewTest, loadAttempt } from '../utils/attempts';
 import useBackClose from '../hooks/useBackClose';
 
 // 🚨 SECTION FIELD KEY — change this in ONE place if your question objects
@@ -11,201 +11,38 @@ import useBackClose from '../hooks/useBackClose';
 const SECTION_KEY = 'section';
 
 const AnalysisPortal = ({ results, onBackToDashboard }) => {
-  // 🧭 FETCH-BY-ID RESOLUTION
-  // Normal in-app flow: results arrives as a prop (App.jsx's in-memory
-  // testResults), nothing changes for that path.
-  // Reload / direct URL hit: results prop is null (App.jsx lost its
-  // in-memory state on remount), but the URL still has :attemptId — resolve
-  // it ourselves. attemptId is the same identifier used both locally
-  // (IndexedDB test_sessions, keyed by attemptId) and in the cloud
-  // (Supabase test_sessions.id) — both are written with the exact same
-  // value at submit time, so one id works for both lookups.
+  // 🧭 WHERE THE RESULT COMES FROM
+  // Right after a submit the full report arrives as a prop. In every other case
+  // (Library, "Detailed Review", reload, another device) there is only the id
+  // of the attempt: the server then sends the attempt together with its paper
+  // and the right answers, for Test Series and AI Labs alike.
   const { attemptId: urlAttemptId } = useParams();
   const [resolvedResults, setResolvedResults] = useState(results || null);
-  const [isResolving, setIsResolving] = useState(!results);
+  const [isResolving, setIsResolving] = useState(!(results?.questions?.length > 0));
   const [resolveError, setResolveError] = useState(null);
 
   useEffect(() => {
-    // Library can pass a results prop whose questions came back empty
-    // because this device's IndexedDB doesn't have this attempt's local
-    // snapshot (see Library.jsx's cloudOnlySessions handling) — in that
-    // case we still need the question_ids -> question_pool reconstruction
-    // below, so only short-circuit here when questions actually has data.
-    const hasUsableQuestions = results && Array.isArray(results.questions) && results.questions.length > 0;
-    if (hasUsableQuestions) {
+    if (results?.questions?.length > 0) {
       setResolvedResults(results);
       setIsResolving(false);
       setResolveError(null);
       return;
     }
-    const effectiveAttemptId = urlAttemptId || (results && results.attemptId);
-    if (!effectiveAttemptId) {
-      if (results) {
-        // Had a results prop but no questions and no id to resolve from —
-        // just show whatever was given rather than blocking entirely.
-        setResolvedResults(results);
-        setIsResolving(false);
-        setResolveError(null);
-      } else {
-        setIsResolving(false);
-        setResolveError("No attempt specified.");
-      }
+    const attemptToLoad = urlAttemptId || results?.attemptId;
+    if (!attemptToLoad) {
+      setIsResolving(false);
+      setResolveError("No attempt specified.");
       return;
     }
 
     let cancelled = false;
     setIsResolving(true);
     setResolveError(null);
-
-    (async () => {
-      try {
-        // 1) Try local IndexedDB first — covers a fresh submission on this
-        // device, or Library's local review of a past attempt.
-        const localRow = await getFromLocalStore('test_sessions', effectiveAttemptId);
-        if (cancelled) return;
-        if (localRow && localRow.status === 'submitted') {
-          // Local rows from Library are already in the exact shape
-          // AnalysisPortal expects when they include question content —
-          // but a raw submitted test_sessions row (from handleFinalSubmit)
-          // doesn't carry full question objects, only answers/uploads/time.
-          // Re-join with the matching mock_tests row for question content,
-          // same way Library does, so reload always has everything needed.
-          const testIdForJoin = localRow.test_id || localRow.id;
-          let questionContent = localRow.questions || localRow.questions_list || null;
-          if (!questionContent) {
-            try {
-              const { data: cloudMatch } = await supabase.from('mock_tests').select('*').eq('id', testIdForJoin).single();
-              if (cloudMatch) {
-                questionContent = Array.isArray(cloudMatch.sections) && cloudMatch.sections.length > 0
-                  ? cloudMatch.sections.flatMap((sec, secIdx) => (sec.questions || []).map(q => ({ ...q, sectionIndex: secIdx, sectionName: sec.name, sectionTime: sec.time })))
-                  : (cloudMatch.questions_list || []);
-              }
-            } catch (joinErr) {
-              console.warn("Could not join question content for local review (non-blocking):", joinErr);
-            }
-          }
-          setResolvedResults({
-            id: testIdForJoin,
-            attemptId: localRow.id,
-            title: localRow.title,
-            questions: questionContent || [],
-            answers: localRow.answers || {},
-            uploads: localRow.uploads || {},
-            timeLeft: localRow.raw_seconds ?? localRow.time_left ?? 0,
-            timeTracker: localRow.time_tracker || {}
-          });
-          setIsResolving(false);
-          return;
-        }
-
-        // 2) Not found locally (different device, or cleared storage) — try
-        // the cloud copy. Two reconstruction paths depending on test type:
-        //   a) Test Series: mock_tests join, same as Detailed Review flow.
-        //   b) AI Labs: mock_tests has no matching row (its ids look like
-        //      "MOCK_MOVED_..." and are never inserted into mock_tests), so
-        //      fall back to question_ids -> question_pool join instead.
-        const { data: cloudRow, error: cloudErr } = await supabase.from('test_sessions').select('*').eq('id', effectiveAttemptId).single();
-        if (cancelled) return;
-        if (cloudErr || !cloudRow) {
-          setResolveError("Could not find this test attempt. It may not exist on this device or account.");
-          setIsResolving(false);
-          return;
-        }
-
-        const res = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/load?testId=${encodeURIComponent(cloudRow.test_id)}&reveal=true`);
-        const json = await res.json();
-        if (cancelled) return;
-
-        if (json.success && json.test) {
-          // Path (a): Test Series
-          const flatQuestions = Array.isArray(json.test.sections) && json.test.sections.length > 0
-            ? json.test.sections.flatMap((sec, secIdx) => (sec.questions || []).map(q => ({ ...q, sectionIndex: secIdx, sectionName: sec.name, sectionTime: sec.time })))
-            : (json.test.questions_list || []);
-
-          setResolvedResults({
-            id: cloudRow.test_id,
-            attemptId: cloudRow.id,
-            title: cloudRow.title,
-            questions: flatQuestions,
-            answers: cloudRow.answers || {},
-            uploads: cloudRow.uploads || {},
-            timeLeft: cloudRow.raw_seconds ?? cloudRow.time_left ?? 0,
-            timeTracker: cloudRow.time_tracker || {}
-          });
-          setIsResolving(false);
-          return;
-        }
-
-        // Path (b): AI Labs — mock_tests had no matching row. Reconstruct
-        // from question_pool using the ordered question_ids saved at submit
-        // time. Order matches evaluatedQuestions at submit time, which is
-        // what answers/subjective_results are indexed against.
-        const poolIds = (cloudRow.question_ids || []).filter(Boolean);
-        if (poolIds.length === 0) {
-          setResolveError("Could not load this attempt's questions — no question reference was saved for this test.");
-          setIsResolving(false);
-          return;
-        }
-
-        const poolRes = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/pool/questions-by-ids`, {
-          method: 'POST',
-          body: JSON.stringify({ attemptId: cloudRow.id, questionIds: poolIds })
-        });
-        const poolJson = await poolRes.json();
-        if (cancelled) return;
-        if (!poolJson.success) {
-          setResolveError(poolJson.error || "Could not load this attempt's questions from the question bank.");
-          setIsResolving(false);
-          return;
-        }
-        const poolRows = poolJson.questions;
-
-        const poolById = {};
-        (poolRows || []).forEach(p => { poolById[p.id] = p; });
-
-        const subjectiveById = {};
-        (cloudRow.subjective_results || []).forEach(r => { subjectiveById[r.question_id] = r; });
-
-        // Rebuild in original order (poolIds order = evaluatedQuestions order
-        // at submit time), skipping any id that vanished from the pool.
-        const reconstructedQuestions = poolIds
-          .map(pid => {
-            const p = poolById[pid];
-            if (!p) return null;
-            const subj = subjectiveById[pid];
-            return {
-              id: p.id,
-              question: p.question_text,
-              type: p.type,
-              options: p.options || null,
-              correct: typeof p.correct_option_index === 'number' ? p.correct_option_index : null,
-              explanation: p.explanation || null,
-              ...(subj ? { score_given: subj.marks_awarded, ai_evaluation: subj.ai_remark } : {})
-            };
-          })
-          .filter(Boolean);
-
-        setResolvedResults({
-          id: cloudRow.test_id,
-          attemptId: cloudRow.id,
-          title: cloudRow.title,
-          questions: reconstructedQuestions,
-          answers: cloudRow.answers || {},
-          uploads: {}, // images are intentionally local-only, not synced to cloud
-          timeLeft: cloudRow.raw_seconds ?? cloudRow.time_left ?? 0,
-          timeTracker: cloudRow.time_tracker || {}
-        });
-        setIsResolving(false);
-        return;
-      } catch (err) {
-        if (!cancelled) setResolveError("Network error — could not load this attempt. Please check your connection.");
-      } finally {
-        if (!cancelled) setIsResolving(false);
-      }
-    })();
-
+    loadAttempt(attemptToLoad)
+      .then(report => { if (!cancelled) setResolvedResults(report); })
+      .catch(err => { if (!cancelled) setResolveError(err.message); })
+      .finally(() => { if (!cancelled) setIsResolving(false); });
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlAttemptId, results]);
 
 
@@ -278,28 +115,18 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     timeLeft = 0, 
     timeTracker = {}, 
     title = "Test Results", 
-    id, 
-    attemptId 
+    id 
   } = resolvedResults || {};
 
   const totalQ = questions ? questions.length : 0;
   
-  // ⚡ COMPUTE MARKS MAPPING ON GENUINE FIELDS
-  const totalScore = questions.reduce((sum, q, idx) => {
-    if (!q) return sum;
-    if (q.type === 'Objective') {
-      const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-      if (answers[idx] !== undefined && answers[idx] !== null && parseInt(answers[idx]) === parseInt(correctAns)) {
-        return sum + (parseFloat(String(q.marks || '2.0').replace('+', '')) || 2);
-      } else if (answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "") {
-        const parsedNeg = parseFloat(String(q?.neg || '-0.66').replace('+', ''));
-        return sum + (parsedNeg < 0 ? parsedNeg : -parsedNeg); 
-      }
-    } else if (q.type === 'Subjective') {
-      return sum + (parseFloat(q.score_given) || 0);
-    }
-    return sum;
-  }, 0);
+  // The score and accuracy are the saved ones, the same numbers as in the
+  // Library and the ranking. They are not calculated again on this page.
+  const totalScore = parseFloat(resolvedResults?.score) || 0;
+  const accuracy = parseFloat(resolvedResults?.accuracy) || 0;
+
+  // A question whose answer key is missing (null) counts neither as right nor as wrong.
+  const hasKey = (q) => (q?.correct ?? q?.correctOptionIndex ?? null) !== null;
 
   const objectiveIndices = questions ? questions.map((q, i) => q.type === 'Objective' ? i : -1).filter(i => i !== -1) : [];
   
@@ -314,7 +141,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     const q = questions[idx];
     if (!q) return false;
     const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-    return answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns);
+    return hasKey(q) && answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns);
   }).length;
 
   const attemptedCount = questions ? questions.filter((_, i) => {
@@ -324,14 +151,11 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
   }).length : 0;
   const unattemptedCount = totalQ - attemptedCount;
 
-  const totalObjectiveAttempted = correctCount + incorrectCount;
-  const accuracy = totalObjectiveAttempted > 0 ? Math.round((correctCount / totalObjectiveAttempted) * 100) : 0;
-
   // --- 🏆 RANKINGS (Test Series only) ---
   // AI Labs tests are single-student generated papers — no shared leaderboard
   // exists for them. Same signal used elsewhere in the app (TestPortal.jsx):
   // AI Labs test ids carry the "AI-" prefix ("AI-FULL-..." / "AI-TOPIC-...").
-  const isTestSeriesTest = typeof id === 'string' && id.length > 0 && !id.startsWith('AI-');
+  const isTestSeriesTest = typeof id === 'string' && id.length > 0 && !id.startsWith('AI-') && !isPreviewTest(id);
 
   const [rankings, setRankings] = useState(null);
   const [rankingsLoading, setRankingsLoading] = useState(false);
@@ -379,47 +203,12 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     const q = questions[idx];
     if (!q) return sum;
     const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-    if (answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns)) {
+    if (hasKey(q) && answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns)) {
       const penalty = parseFloat(String(q.neg || '-0.66').replace('+', ''));
       return sum + (penalty < 0 ? Math.abs(penalty) : penalty);
     }
     return sum;
   }, 0);
-
-  // --- BACKGROUND SCORE SYNC ---
-  useEffect(() => {
-    if (!id || !attemptId) return;
-    const syncScoreWithLocalLibrary = async () => {
-      const history = JSON.parse(localStorage.getItem('infinity_test_history')) || [];
-      const updatedHistory = history.map(test => {
-        if (test.attemptId === attemptId || (test.id === id && test.score === "Analyzing...")) {
-          return { 
-             ...test, 
-             score: totalScore.toFixed(2), 
-             accuracy: accuracy + "%" 
-           };
-        }
-        return test;
-      });
-      localStorage.setItem('infinity_test_history', JSON.stringify(updatedHistory));
-
-      try {
-        const existingSession = await getFromLocalStore("test_sessions", attemptId);
-        if (existingSession) {
-          await saveToLocalStore("test_sessions", {
-            ...existingSession,
-            score: totalScore.toFixed(2),
-            accuracy: accuracy 
-          });
-        }
-      } catch (err) {
-        console.error("Local sandbox score alignment loop failure:", err);
-      }
-    };
-    
-    // 🎯 FIXED SYNTAX ENGINE CALLING GATEWAY
-    syncScoreWithLocalLibrary(); 
-  }, [totalScore, accuracy, id, attemptId]);
 
   const handleSaveQuestion = async (e, q) => {
     if (e) e.stopPropagation(); 
@@ -468,7 +257,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     const hasAns = answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "";
     const hasUp = uploads[idx] && uploads[idx].length > 0;
     if (!hasAns && !hasUp) return 'unattempted';
-    if (questions[idx].type === 'Objective') {
+    if (questions[idx].type === 'Objective' && hasKey(questions[idx])) {
       const correctAns = questions[idx].correct !== undefined ? questions[idx].correct : questions[idx].correctOptionIndex;
       return parseInt(answers[idx]) === parseInt(correctAns) ? 'correct' : 'incorrect';
     }
@@ -590,9 +379,14 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
 
       {!rankingsLoading && !rankingsError && rankings && (
         <>
+          {/* After the first attempt a student has seen the answers, so only that one counts. */}
+          <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', margin: '0 0 12px 0', lineHeight: '1.45' }}>Only the 1st attempt counts for the rank.</p>
           <div style={{ ...styles.topicSection, ...(isMobile ? styles.topicSectionMobile : {}) }}>
             {rankings.yourRank ? (
-              <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>Your Rank: {rankings.yourRank.rank}/{rankings.yourRank.total_students}</div>
+              <>
+                <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>Your Rank: {rankings.yourRank.rank}/{rankings.yourRank.total_students}</div>
+                <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>Your 1st attempt: {Number(rankings.yourRank.score).toFixed(2)}</div>
+              </>
             ) : (
               <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>You haven't attempted this test yet.</div>
             )}
@@ -604,8 +398,8 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
             ) : rankings.top10.map((entry, rIdx) => (
               <div key={rIdx} style={{ ...styles.qCardSmall, ...(isMobile ? styles.qCardSmallMobile : {}), background: '#fff', borderColor: '#e2e8f0' }}>
                 <div style={styles.cardHeader}>
-                  <span style={styles.qNum}>#{rIdx + 1} {entry.full_name || 'Student'}</span>
-                  <span style={{ fontWeight: '800', color: '#6366f1' }}>{entry.best_score}</span>
+                  <span style={styles.qNum}>#{entry.rank} {entry.full_name || 'Student'}</span>
+                  <span style={{ fontWeight: '800', color: '#6366f1' }}>{Number(entry.score).toFixed(2)}</span>
                 </div>
               </div>
             ))}
@@ -713,7 +507,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
           </div>
           {showRankCard && (
           <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>RANK</span>
+             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>RANK (1ST ATTEMPT)</span>
              <span style={{...styles.mainStatValue, color:'#f59e0b', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{rankings.yourRank.rank}/{rankings.yourRank.total_students}</span>
           </div>
           )}
