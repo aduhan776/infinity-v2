@@ -1432,7 +1432,6 @@ const TestPortal = ({ testData, onExit }) => {
             <p style={{marginBottom:'15px', fontWeight:'600'}}>Do you want to save this test and finish it later?</p>
             <div style={styles.pauseWarningBox}>
               <p style={styles.pauseWarningLine}>📎 Any uploaded photos won't be saved — you'll need to re-upload them for subjective questions when you resume.</p>
-              <p style={styles.pauseWarningLine}>🕒 Paused tests are automatically deleted after 7 days if not resumed.</p>
             </div>
             <div style={{display:'flex', flexDirection:'column', gap:'12px'}}>
               <button onClick={handleSaveForLater} disabled={isSavingForLater} style={styles.priBtn}>{isSavingForLater ? 'Saving...' : 'Save for later'}</button>
