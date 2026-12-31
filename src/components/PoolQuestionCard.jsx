@@ -16,6 +16,7 @@ import { OptionContent, QuestionFigure } from './QuestionFigure';
 //   startEditing: open in edit mode
 //   waitForSave: onSave returns a promise; while it runs the edit form stays
 //                open, and if it gives false nothing typed is lost
+//   onEditing(open): called when the edit form opens or closes
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
@@ -25,13 +26,14 @@ function makeDraft(q) {
   return { ...q, options, tags: [...(q.tags || [])] };
 }
 
-export default function PoolQuestionCard({ index, q, focusTags = [], badge, issues = [], footer, actions, onSave, onRemove, startEditing = false, saveLabel = 'Done', waitForSave = false }) {
+export default function PoolQuestionCard({ index, q, focusTags = [], badge, issues = [], footer, actions, onSave, onRemove, startEditing = false, saveLabel = 'Done', waitForSave = false, onEditing }) {
   const [editing, setEditing] = useState(startEditing);
   const [draft, setDraft] = useState(() => (startEditing ? makeDraft(q) : null));
   const [saving, setSaving] = useState(false);
   const [pictureError, setPictureError] = useState('');
 
-  const beginEdit = () => { setDraft(makeDraft(q)); setPictureError(''); setEditing(true); };
+  const beginEdit = () => { setDraft(makeDraft(q)); setPictureError(''); setEditing(true); onEditing?.(true); };
+  const closeEdit = () => { setEditing(false); setDraft(null); onEditing?.(false); };
   const pickPicture = async (file, place) => {
     if (!file) return;
     setPictureError('');
@@ -49,8 +51,7 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
       setSaving(false);
       if (saved === false) return;
     }
-    setEditing(false);
-    setDraft(null);
+    closeEdit();
   };
 
   const errors = issues.filter(i => i.level === 'error');
@@ -142,7 +143,7 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
           )}
           <div style={actionRow}>
             <button type="button" style={{ ...primaryBtn, ...(saving ? { opacity: 0.6 } : null) }} disabled={saving} onClick={finishEdit}>{saving ? 'Saving…' : saveLabel}</button>
-            <button type="button" style={ghostBtn} disabled={saving} onClick={() => { setEditing(false); setDraft(null); }}>Cancel</button>
+            <button type="button" style={ghostBtn} disabled={saving} onClick={closeEdit}>Cancel</button>
           </div>
         </div>
       )}

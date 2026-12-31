@@ -24,7 +24,8 @@ import { SAMPLE_CSV, SAMPLE_JSON, parseQuestionsCsv, parseQuestionsJson } from '
 //   4. Save → backend saves the clean ones; skipped ones stay to be fixed.
 // First tab ("Upload checked file"): one JSON file with many chapters.
 // "Review Gemini questions": check the Gemini-made questions students were served.
-// "Reported": questions students reported (BrainFeed, AI Labs, Test Series).
+// "Reported": questions students reported, pool questions (BrainFeed, AI Labs)
+// and Test Series papers apart.
 // The backend checks is_admin itself on every call; hiding this page from
 // students is only for tidiness.
 
@@ -54,7 +55,7 @@ export default function PoolImport() {
   const [counts, setCounts] = useState(new Map());
   const [mainTarget, setMainTarget] = useState(50);
   const [loadError, setLoadError] = useState('');
-  const [reportedTotal, setReportedTotal] = useState(null); // number on the "Reported" tab, null = not loaded
+  const [reported, setReported] = useState(null); // { pool, test, papers } waiting reports, null = not loaded
 
   const loadCounts = useCallback(async () => {
     const body = await readJson(await authFetch(`${API}/api/admin/pool/counts`));
@@ -74,7 +75,7 @@ export default function PoolImport() {
 
   useEffect(() => {
     authFetch(`${API}/api/admin/question-reports/count`).then(readJson)
-      .then(body => setReportedTotal(body.total))
+      .then(body => setReported(body.counts))
       .catch(() => { /* only the number on the tab is missing; the tab itself shows the error */ });
   }, []);
 
@@ -138,7 +139,7 @@ export default function PoolImport() {
         <button type="button" style={tab === 'bulk' ? tabOn : tabOff} onClick={() => setTab('bulk')}>Upload checked file</button>
         <button type="button" style={tab === 'import' ? tabOn : tabOff} onClick={() => setTab('import')}>Import questions</button>
         <button type="button" style={tab === 'review' ? tabOn : tabOff} onClick={() => setTab('review')}>Review Gemini questions</button>
-        <button type="button" style={tab === 'reported' ? tabOn : tabOff} onClick={() => setTab('reported')}>Reported{reportedTotal ? ` (${reportedTotal})` : ''}</button>
+        <button type="button" style={tab === 'reported' ? tabOn : tabOff} onClick={() => setTab('reported')}>Reported{reported && reported.pool + reported.test > 0 ? ` (${reported.pool + reported.test})` : ''}</button>
       </div>
 
       {loadError && <div style={notice(false)}>{loadError}</div>}
@@ -148,7 +149,7 @@ export default function PoolImport() {
       <div style={{ display: tab === 'import' ? 'block' : 'none' }}><ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
             geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} /></div>
       {tab === 'review' && <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
-      {tab === 'reported' && <ReportedQuestions onTotal={setReportedTotal} reloadCounts={loadCounts} />}
+      {tab === 'reported' && <ReportedQuestions counts={reported} onCounts={setReported} reloadCounts={loadCounts} />}
     </div>
   );
 }
