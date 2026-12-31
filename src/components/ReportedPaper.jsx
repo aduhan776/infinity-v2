@@ -46,7 +46,10 @@ export default function ReportedPaper({ paper, actingKey, onAct, onSave }) {
     setSaving(false);
     setConfirm(result?.confirm || null);
     if (result?.problems) setProblems(Object.fromEntries(result.problems.map(p => [p.questionNo, p.message])));
-    if (result?.saved) setEditsState({});
+    if (result?.saved) {
+      delete unsaved[paper.testId]; // here too: with its last question saved, this paper is off the page already
+      setEditsState({});
+    }
   };
 
   const blocked = saving || formOpen;
