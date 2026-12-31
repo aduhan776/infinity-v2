@@ -75,7 +75,7 @@ const AiTests = ({ onStartTest }) => {
   const [topicSubject, setTopicSubject] = useState(''); // '' = any subject
   const [topicOption, setTopicOption] = useState(null);
   const [fullExam, setFullExam] = useState(null);       // optional for the Customized Test
-  const [fullTopicOption, setFullTopicOption] = useState(null); // Single Flat Paper
+  const [fullTopicOption, setFullTopicOption] = useState(null); // Without sections
   const [secTopicOption, setSecTopicOption] = useState(null);   // section being added / edited
   const [secFormKey, setSecFormKey] = useState(0);      // remounts the section TopicMatcher on save / edit / cancel
   // Subjects from GET /api/pool/taxonomy (loaded once, when a Topic or Customized form opens).
@@ -279,7 +279,7 @@ const AiTests = ({ onStartTest }) => {
   const openFullConfirm = () => {
     if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
     if (fullHasSections) {
-      if (aiSections.length === 0) { alert("Please add at least one section to build the test blueprint."); return; }
+      if (aiSections.length === 0) { alert("Please add at least one section first."); return; }
       if (aiSections.some(sec => !sec.topicOption)) { alert("Every section needs a subject or topic. Please edit the sections that are missing one."); return; }
     } else {
       if (!fullTopicOption) { alert("Please enter a subject or topic and pick it from the list (press Check)."); return; }
@@ -318,7 +318,7 @@ const AiTests = ({ onStartTest }) => {
     if (!testTitle.trim()) { alert("Please enter a test title to continue."); return; }
     const examPatternId = (fullExam && fullExam.id) || null;
     if (fullHasSections) {
-      if (aiSections.length === 0) { alert("Please add at least one section to build the test blueprint."); return; }
+      if (aiSections.length === 0) { alert("Please add at least one section first."); return; }
       const noTopic = aiSections.find(sec => !sec.topicOption);
       if (noTopic) { alert(`Section "${noTopic.name}" has no subject or topic. Please edit it and pick one.`); return; }
       return orderTest({
@@ -397,11 +397,11 @@ const AiTests = ({ onStartTest }) => {
       return;
     }
     if (editingSecIdx === null && aiSections.length >= 5) {
-      alert("Maximum limit is 5 sections per test blueprint.");
+      alert("Maximum limit is 5 sections in one test.");
       return;
     }
     if (parsedSecQCount > 50) {
-      alert("Maximum limit is 50 questions per individual section bundle.");
+      alert("Maximum limit is 50 questions in one section.");
       return;
     }
 
@@ -968,7 +968,7 @@ const AiTests = ({ onStartTest }) => {
         }}>
           <div style={{ background: '#fff', padding: '40px', borderRadius: '24px', border: '1px solid #e2e8f0', boxShadow: '0 20px 40px rgba(0,0,0,0.06)', width: '90%', maxWidth: '460px', textAlign: 'center' }}>
             <div style={{ width: '50px', height: '50px', border: '5px solid #f1f5f9', borderTop: `5px solid ${ACCENT}`, borderRadius: '50%', margin: '0 auto 20px auto', animation: 'spin 1s linear infinite' }}></div>
-            <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.4rem', margin: 0 }}>Project Infinity AI Lab</h3>
+            <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.4rem', margin: 0 }}>NEUXENT AI Lab</h3>
             <p style={{ color: '#64748b', fontSize: '0.92rem', marginTop: '12px', lineHeight: '1.6', fontWeight: '600' }}>
               Sending your order...
             </p>
@@ -1109,11 +1109,11 @@ const AiTests = ({ onStartTest }) => {
                 {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
               </div>
             </div>
-            <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Full Scale Exam Blueprint</h2>
-            <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Configure structure evaluation parameters and let AI model the questions.</p>
+            <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Create your own test</h2>
+            <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Choose the sections, questions and time for your paper.</p>
                        
             <div style={{ marginBottom: '2px' }}>
-              <label style={labelStyle}>Exam / Paper Reference Title</label>
+              <label style={labelStyle}>Test title</label>
               <input style={inputStyle} placeholder="e.g. UPSC Prelims Mock" value={testTitle} onChange={e => setTestTitle(e.target.value)} />
             </div>
             <ExamPicker
@@ -1124,13 +1124,13 @@ const AiTests = ({ onStartTest }) => {
             <LanguageNote />
 
             <div style={{ marginBottom: '20px' }}>
-              <label style={labelStyle}>Paper Architecture Structure</label>
+              <label style={labelStyle}>Paper type</label>
               <div style={modeToggleRow}>
                 <button type="button" onClick={() => setFullHasSections(false)} style={{ ...modeBtn, background: !fullHasSections ? ACCENT : '#F1EFFA', color: !fullHasSections ? 'white' : ACCENT }}>
-                  Single Flat Paper
+                  Without sections
                 </button>
                 <button type="button" onClick={() => setFullHasSections(true)} style={{ ...modeBtn, background: fullHasSections ? ACCENT : '#F1EFFA', color: fullHasSections ? 'white' : ACCENT }}>
-                  Multi-Section Paper
+                  With sections
                 </button>
               </div>
             </div>
@@ -1189,7 +1189,7 @@ const AiTests = ({ onStartTest }) => {
 
             {!fullHasSections ? (
               <div style={nestedBox}>
-                <h4 style={{ margin: '0 0 15px 0', color: '#1e293b', fontWeight: '800' }}>Configure Full Paper Metrics</h4>
+                <h4 style={{ margin: '0 0 15px 0', color: '#1e293b', fontWeight: '800' }}>Paper details</h4>
                 <label style={miniLabel}>Subject or topic <span style={mandatoryStar}>*</span></label>
                 <TopicMatcher
                   value={fullTopicOption}
@@ -1301,7 +1301,7 @@ const AiTests = ({ onStartTest }) => {
               </div>
             </div>
             <h2 className="ai-form-title" style={{ color: '#1e293b', marginBottom: '5px', fontWeight: '900' }}>Targeted Topic Drill</h2>
-            <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Specify single concepts and set direct evaluation criteria.</p>
+            <p className="ai-form-subtitle" style={{ color: '#64748b', marginBottom: '16px', fontSize: '0.9rem', fontWeight: '500' }}>Practise one topic with your own number of questions and time.</p>
                        
             <ExamPicker
               required
@@ -1382,7 +1382,7 @@ const AiTests = ({ onStartTest }) => {
 
             <ConfirmRow label="Test Title" value={testTitle || '—'} />
             <ConfirmRow label="Exam" value={fullExam ? `${fullExam.displayName}${fullExam.id ? '' : ' (standard level)'}` : 'Not set (standard level)'} />
-            <ConfirmRow label="Structure" value={fullHasSections ? 'Multi-Section Paper' : 'Single Flat Paper'} />
+            <ConfirmRow label="Structure" value={fullHasSections ? 'With sections' : 'Without sections'} />
 
             {!fullHasSections && (
               <>
@@ -1787,22 +1787,22 @@ const AiTests = ({ onStartTest }) => {
       {view === 'ai-summary' && (
         <div style={formWrapper} className="ai-form-wrapper">
           <div style={{ ...formCard, maxWidth: '460px', textAlign: 'center' }}>
-            <h2 style={{ color: '#1e293b', margin: 0, fontWeight: '900' }}>AI Compilation Successful</h2>
-            <p style={{ fontSize: '0.82rem', color: ACCENT, fontWeight: 'bold', letterSpacing: '0.5px', marginTop: '4px' }}>ROOM ID: {aiTestDetails.id}</p>
+            <h2 style={{ color: '#1e293b', margin: 0, fontWeight: '900' }}>Your test is ready</h2>
+            <p style={{ fontSize: '0.82rem', color: ACCENT, fontWeight: 'bold', letterSpacing: '0.5px', marginTop: '4px' }}>Test ID: {aiTestDetails.id}</p>
             <div style={summaryVaultBox}>
-              <div style={sumLine}><span>Blueprint Title:</span> <strong>{aiTestDetails.title}</strong></div>
-              <div style={sumLine}><span>Evaluation Format:</span> <strong>{aiTestDetails.mode}</strong></div>
-              <div style={sumLine}><span>Total Test Scale:</span> <b>{aiTestDetails.questions} Compiled Questions</b></div>
-              <div style={sumLine}><span>Cumulative Timer:</span> <strong>{aiTestDetails.time} Allotted Mins</strong></div>
+              <div style={sumLine}><span>Test:</span> <strong>{aiTestDetails.title}</strong></div>
+              <div style={sumLine}><span>Type:</span> <strong>{aiTestDetails.mode}</strong></div>
+              <div style={sumLine}><span>Questions:</span> <b>{aiTestDetails.questions}</b></div>
+              <div style={sumLine}><span>Time:</span> <strong>{aiTestDetails.time} mins</strong></div>
             </div>
             {summaryNote && (
               <p data-testid="summary-note" style={{ color: '#92400e', background: '#fef3c7', borderRadius: '8px', padding: '9px 12px', fontSize: '0.8rem', fontWeight: '600', lineHeight: '1.5', margin: '0 0 14px 0' }}>{summaryNote}</p>
             )}
                        
             <button onClick={() => onStartTest(aiTestDetails)} style={{ ...actionBtn, background: ACCENT, padding: '14px', fontSize: '1rem', marginBottom: '12px', width: '100%', borderRadius: '12px' }}>
-              Launch AI Engine Test Portal 
+              Start Test 
             </button>
-            <button onClick={() => setView('selection')} style={{ ...cancelBtn, width: '100%', marginTop: '12px' }}>Discard Configuration</button>
+            <button onClick={() => setView('selection')} style={{ ...cancelBtn, width: '100%', marginTop: '12px' }}>Not now</button>
           </div>
         </div>
       )}

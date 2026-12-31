@@ -239,7 +239,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
         // Most likely cause: this question isn't from the shared pool
         // (e.g. an admin-made test, or a test generated before the pool
         // system existed) — no ledger entry exists to attach a save to.
-        alert("Bhai, ye question abhi cloud library mein save nahi ho sakta — sirf AI Lab se generate hue questions save hote hain filhaal.");
+        alert("Only questions from AI Labs can be saved to the Library for now.");
       }
     } catch (err) {
       console.error("Save to library failed:", err);
@@ -757,7 +757,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
                             ))
                           ) : (
                             <li style={{ fontSize: '0.92rem', color: '#64748b', fontStyle: 'italic' }}>
-                              Bhai, is subjective question ko attempt nahi kiya gaya tha.
+                              You did not answer this question.
                             </li>
                           )}
                         </ul>
@@ -770,7 +770,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
                   {(showExplanation || isMobile) && (
                     <div style={styles.inlineExplanationCard}>
                       <strong style={{ color: '#6366f1', display: 'block', marginBottom: '6px', fontSize: '0.95rem' }}>
-                         {questions[selectedQIdx].type === 'Subjective' ? '🎯 Scope of Improvement Summary:' : '💡 AI Quick Resolution:'}
+                         {questions[selectedQIdx].type === 'Subjective' ? '🎯 How to improve:' : '💡 Explanation:'}
                       </strong>
                       <p style={{ margin: 0, fontSize: '0.92rem', color: '#334155', lineHeight: '1.5' }}>
                         {questions[selectedQIdx].type === 'Subjective'
@@ -807,12 +807,12 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
               {!isMobile && (
                 <div style={styles.detailRight}>
                   <h4 style={styles.explanationTitle}>
-                    {questions[selectedQIdx].type === 'Subjective' ? '🎯 AI Feedback Matrix:' : '🧠 AI Explanation & Analytical Working:'}
+                    {questions[selectedQIdx].type === 'Subjective' ? '🎯 AI Feedback:' : '🧠 Explanation:'}
                   </h4>
                   <div style={styles.explanationText}>
                    {questions[selectedQIdx].type === 'Subjective'
-                      ? <LatexText text={questions[selectedQIdx].ai_evaluation?.scope_of_improvement || "Bhai, is question ko evaluate nahi kiya gaya."} />
-                      : <LatexText text={questions[selectedQIdx].explanation || "Bhai, is question ke liye koi detailed explanation store nahi hai."} />
+                      ? <LatexText text={questions[selectedQIdx].ai_evaluation?.scope_of_improvement || "This answer was not checked."} />
+                      : <LatexText text={questions[selectedQIdx].explanation || "No explanation available."} />
                     }
                   </div>
                 </div>

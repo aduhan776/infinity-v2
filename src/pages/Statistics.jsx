@@ -132,46 +132,46 @@ const Statistics = () => {
         }
       `}</style>
       <header className="stat-header" style={{ marginBottom: '35px' }}>
-        <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Precision Analytics</h1>
-        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '500' }}>Bhai, ye raha tera live learning index aur productivity footprint:</p>
+        <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Your statistics</h1>
+        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '500' }}>See how your practice and tests are going.</p>
       </header>
 
       <div style={statsGrid} className="stat-grid">
         <div className="stat-card" style={{ ...cardStyle, background: `linear-gradient(135deg, ${ACCENT}, #4A4380)`, color: '#fff', border: 'none' }}>
           <span className="stat-card-label" style={{ ...cardLabel, color: '#D8D5EE' }}>BrainFeed Practice</span>
-          <h2 className="stat-card-metric" style={{ ...cardMetric, color: '#ffffff' }}>Fed {brainfeed_count || 0} Times</h2>
-          <p className="stat-card-sub" style={{ ...cardSubText, color: '#D8D5EE' }}>Accuracy index: <b>{brainfeed_accuracy || 0}%</b></p>
+          <h2 className="stat-card-metric" style={{ ...cardMetric, color: '#ffffff' }}>{brainfeed_count || 0} questions</h2>
+          <p className="stat-card-sub" style={{ ...cardSubText, color: '#D8D5EE' }}>Accuracy: <b>{brainfeed_accuracy || 0}%</b></p>
         </div>
 
         <div className="stat-card" style={{ ...cardStyle, borderTop: `6px solid ${ACCENT}` }}>
-          <span className="stat-card-label" style={cardLabel}>Total Test Runs</span>
+          <span className="stat-card-label" style={cardLabel}>Tests taken</span>
           <h2 className="stat-card-metric" style={cardMetric}>{stats.totalAttempts}</h2>
-          <p className="stat-card-sub" style={cardSubText}>Mock exams executed</p>
+          <p className="stat-card-sub" style={cardSubText}>AI Labs and Test Series</p>
         </div>
 
         <div className="stat-card" style={{ ...cardStyle, borderTop: '6px solid #A39CD1' }}>
-          <span className="stat-card-label" style={cardLabel}>Mean Test Score</span>
+          <span className="stat-card-label" style={cardLabel}>Average accuracy</span>
           <h2 className="stat-card-metric" style={cardMetric}>{stats.meanAccuracy}<span style={{ fontSize: '0.9rem', color: '#64748b' }}> %</span></h2>
-          <p className="stat-card-sub" style={cardSubText}>Average accuracy across sessions</p>
+          <p className="stat-card-sub" style={cardSubText}>Across all your tests</p>
         </div>
 
         <div className="stat-card" style={{ ...cardStyle, borderTop: '6px solid #C6C2E8' }}>
-          <span className="stat-card-label" style={cardLabel}>Peak Mock Score</span>
+          <span className="stat-card-label" style={cardLabel}>Best accuracy</span>
           <h2 className="stat-card-metric" style={cardMetric}>{stats.peakAccuracy}<span style={{ fontSize: '0.9rem', color: '#64748b' }}> %</span></h2>
-          <p className="stat-card-sub" style={cardSubText}>Highest accuracy registered</p>
+          <p className="stat-card-sub" style={cardSubText}>Your best test so far</p>
         </div>
       </div>
 
       <div style={splitLayoutGrid} className="stat-split-grid">
         <div style={largeCardBase} className="stat-large-card">
-          <h3 className="stat-section-heading" style={sectionHeading}>Platform Intelligence Split</h3>
+          <h3 className="stat-section-heading" style={sectionHeading}>AI Labs and Test Series</h3>
           <p className="stat-section-sub" style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '25px', fontWeight: '500' }}>
-            Tracking engagement ratios between autonomous AI Labs vs static papers.
+            How many tests you took in each.
           </p>
 
           <div style={{ marginBottom: '25px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '0.88rem', fontWeight: 'bold' }}>
-              <span style={{ color: ACCENT }}>AI Generated Laboratory Sessions</span>
+              <span style={{ color: ACCENT }}>AI Labs</span>
               <span>{stats.aiTestsCount} Tests ({Math.round(aiRatioWidth)}%)</span>
             </div>
             <div style={progressBarContainer}>
@@ -181,7 +181,7 @@ const Statistics = () => {
 
           <div style={{ marginBottom: '30px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '0.88rem', fontWeight: 'bold' }}>
-              <span style={{ color: '#A39CD1' }}>Standard Reference Full Mocks</span>
+              <span style={{ color: '#A39CD1' }}>Test Series</span>
               <span>{stats.flatTestsCount} Tests ({Math.round(flatRatioWidth)}%)</span>
             </div>
             <div style={progressBarContainer}>
@@ -192,19 +192,19 @@ const Statistics = () => {
           <div style={{ display: 'flex', gap: '20px', borderTop: '1px solid #f1f5f9', paddingTop: '20px' }}>
             <div style={{ flex: 1, background: '#F8F7FC', padding: '15px', borderRadius: '14px', textAlign: 'center' }}>
               <h4 style={{ margin: '5px 0 2px 0', color: '#1e293b', fontWeight: '800' }}>{stats.docsCount} Items</h4>
-              <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748b', fontWeight: 'bold' }}>LIBRARY DOSSIERS</p>
+              <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748b', fontWeight: 'bold' }}>LIBRARY ITEMS</p>
             </div>
             <div style={{ flex: 1, background: '#F8F7FC', padding: '15px', borderRadius: '14px', textAlign: 'center' }}>
               <h4 style={{ margin: '5px 0 2px 0', color: '#1e293b', fontWeight: '800' }}>{stats.savedQsCount} Qs</h4>
-              <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748b', fontWeight: 'bold' }}>SAVED QUESTION VAULT</p>
+              <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748b', fontWeight: 'bold' }}>SAVED QUESTIONS</p>
             </div>
           </div>
         </div>
 
         <div style={largeCardBase} className="stat-large-card">
-          <h3 className="stat-section-heading" style={sectionHeading}>Recent Performance Velocity</h3>
+          <h3 className="stat-section-heading" style={sectionHeading}>Recent tests</h3>
           <p className="stat-section-sub" style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '20px', fontWeight: '500' }}>
-            Chronological growth curve mapping your last 5 examination runs.
+            Your last 5 tests.
           </p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -218,7 +218,7 @@ const Statistics = () => {
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <span style={{ display: 'block', fontSize: '0.95rem', fontWeight: '900', color: '#1e293b' }}>
-                      {parseFloat(run.score).toFixed(2)} M
+                      {parseFloat(run.score).toFixed(2)}
                     </span>
                     <span style={{ fontSize: '0.75rem', color: ACCENT, fontWeight: 'bold', background: '#F1EFFA', padding: '2px 6px', borderRadius: '4px' }}>
                       {run.accuracy}
@@ -228,7 +228,7 @@ const Statistics = () => {
               ))
             ) : (
               <div style={{ textAlign: 'center', padding: '40px 0', color: '#94a3b8', fontStyle: 'italic', fontSize: '0.9rem', fontWeight: '600' }}>
-                Bhai, abhi tak koi test complete nahi hua hai. Ek baar paper launch karo fir velocity chart active hoga!
+                No completed tests yet. Your recent tests will show here.
               </div>
             )}
           </div>

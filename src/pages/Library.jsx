@@ -195,21 +195,21 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
 
   const handleShareTest = (test) => {
     try {
-      if (!test?.id) return alert("Execution Error: Test Identifier could not be resolved.");
+      if (!test?.id) return alert("This test could not be opened.");
       const shareUrl = `${window.location.origin}?testId=${test.id}`;
       navigator.clipboard.writeText(shareUrl).then(() => {
-        alert("Success: Assessment invitation link copied to clipboard successfully.");
+        alert("The test link is copied. You can share it now.");
       }).catch(() => {
         prompt("Copy Notification: Clipboard fallback generated string:", shareUrl);
       });
     } catch (err) {
-      alert("System error mapping invitation string tokens.");
+      alert("The test link could not be copied.");
     }
   };
 
   const handleRemove = async (id, category, attemptId = null) => {
     if (category === 'questions') {
-      if (window.confirm("Bhai, kya tu sach mein is question ko library se remove karna chahta hai?")) {
+      if (window.confirm("Do you want to remove this question from your Library?")) {
         try {
           const { data: { user } } = await supabase.auth.getUser();
           if (!user) {
@@ -226,7 +226,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           if (data.success) {
             setSavedQuestions(savedQuestions.filter(item => item.id !== id));
             if (selectedItem && selectedItem.id === id) setSelectedItem(null);
-            alert("Success: Question removed from your library!");
+            alert("The question was removed from your Library.");
           } else {
             alert(data.error || "Could not remove this question right now.");
           }
@@ -250,14 +250,14 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           if (selectedItem && selectedItem.attemptId === attemptId) setSelectedItem(null);
           alert("The attempt was deleted from your history.");
         } catch (err) {
-          alert("Delete Failure: Could not reach the server.");
+          alert("Could not delete it. Please check your connection and try again.");
         }
       }
       return;
     }
 
     if (category === 'drafts') {
-      if (window.confirm("Bhai, is paused draft snapshot ko discard karna hai?")) {
+      if (window.confirm("Do you want to delete this paused test? Your answers in it will be lost.")) {
         try {
           const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/drafts/${encodeURIComponent(id)}`, {
             method: 'DELETE'
@@ -267,9 +267,9 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           await removeLocalDraft(id);
           setSavedTests(savedTests.filter(item => item.id !== id));
           if (selectedItem && selectedItem.id === id) setSelectedItem(null);
-          alert("Success: Draft snapshot discarded safely.");
+          alert("The paused test was deleted.");
         } catch (err) {
-          alert("Delete Failure: Could not reach the server.");
+          alert("Could not delete it. Please check your connection and try again.");
         }
       }
       return;
@@ -411,15 +411,15 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                 <button onClick={(e) => { e.stopPropagation(); handleRemove(q.id, 'questions', null); }} style={{...actionBtn, color: '#ef4444', borderColor: '#fee2e2'}}>Remove</button>
               </div>
             ))}
-            {savedQuestions.length === 0 && <p style={emptyStateText}>No questions saved in library vault yet.</p>}
+            {savedQuestions.length === 0 && <p style={emptyStateText}>No saved questions yet.</p>}
           </div>
         )}
 
         {activeSubTab === 'tests' && (
           <div>
             <div style={testToggleRow}>
-              <button onClick={() => setTestFilter('attempted')} style={{...testToggleBtn, background: testFilter === 'attempted' ? ACCENT : '#f1f5f9', color: testFilter === 'attempted' ? '#fff' : '#475569'}}>Evaluation History</button>
-              <button onClick={() => setTestFilter('saved')} style={{...testToggleBtn, background: testFilter === 'saved' ? ACCENT : '#f1f5f9', color: testFilter === 'saved' ? '#fff' : '#475569'}}>Paused Draft Snapshots</button>
+              <button onClick={() => setTestFilter('attempted')} style={{...testToggleBtn, background: testFilter === 'attempted' ? ACCENT : '#f1f5f9', color: testFilter === 'attempted' ? '#fff' : '#475569'}}>Completed tests</button>
+              <button onClick={() => setTestFilter('saved')} style={{...testToggleBtn, background: testFilter === 'saved' ? ACCENT : '#f1f5f9', color: testFilter === 'saved' ? '#fff' : '#475569'}}>Paused tests</button>
             </div>
             
             <div style={verticalList}>
@@ -433,11 +433,11 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                           <h4 className="lib-group-title" style={{ ...itemTitle, fontSize: '1.15rem' }}>{group.title}</h4>
-                          {group.isAi && <span style={aiBadge}>AI Engine Built</span>}
+                          {group.isAi && <span style={aiBadge}>AI Lab</span>}
                           {group.isSectional && <span style={secBadge}>Sectional</span>}
                         </div>
                         <p className="lib-group-sub" style={{ ...itemSubText, marginTop: '5px' }}>
-                          Total Session Attempts: <b>{group.attempts.length} records</b> | Performance Peak: <b style={{color: ACCENT}}>{highestHistoricScore.toFixed(2)} M</b>
+                          Attempts: <b>{group.attempts.length}</b> | Best score: <b style={{color: ACCENT}}>{highestHistoricScore.toFixed(2)}</b>
                         </p>
                       </div>
 
@@ -461,7 +461,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                           Reattempt Test
                         </button>
                         <button onClick={() => toggleGroupDropdown(group.id || group.title)} style={actionBtn}>
-                          {isExpanded ? "Hide Analytics" : "View Attempt History"}
+                          {isExpanded ? "Hide attempts" : "View attempts"}
                         </button>
                       </div>
 
@@ -472,16 +472,16 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                               <div key={attempt.attemptId || idx} className="lib-attempt-row" style={{ display: 'flex', flexDirection: 'column', gap: '8px', background: '#fff', padding: '10px 15px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
                                 <div className="lib-attempt-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                   <span style={{ fontSize: '0.85rem', fontWeight: '700', color: '#475569' }}>
-                                      Execution Run #{group.attempts.length - idx} ({attempt.date})
+                                      Attempt #{group.attempts.length - idx} ({attempt.date})
                                   </span>
                                   <span className="lib-attempt-score" style={{ fontSize: '0.88rem', fontWeight: '800', color: '#1e293b' }}>
-                                    {attempt.score} M ({attempt.accuracy})
+                                    {attempt.score} ({attempt.accuracy})
                                   </span>
                                 </div>
                                 <div className="lib-attempt-actions" style={{ display: 'flex', gap: '8px' }}>
                                   <button onClick={() => onViewAnalysis?.(attempt)} style={{ ...actionBtn, flex: 1, textAlign: 'center', background: ACCENT, color: '#fff', border: 'none' }}>Detailed Review</button>
                                   <button onClick={() => handleShareTest(attempt)} style={{ ...actionBtn, flex: 1, textAlign: 'center' }}>Share</button>
-                                  <button onClick={() => handleRemove(null, 'history', attempt.attemptId)} style={{ ...actionBtn, flex: 1, textAlign: 'center', color: '#ef4444', borderColor: '#fee2e2' }}>Wipe Record</button>
+                                  <button onClick={() => handleRemove(null, 'history', attempt.attemptId)} style={{ ...actionBtn, flex: 1, textAlign: 'center', color: '#ef4444', borderColor: '#fee2e2' }}>Delete</button>
                                 </div>
                               </div>
                             ))}
@@ -496,17 +496,17 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                   <div key={draft.id} className="lib-group-card" style={{...itemCard, borderLeft: `5px solid ${ACCENT}`, flexDirection: 'column', alignItems: 'stretch', gap: '12px'}}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
                       <div style={{...iconBox, background: '#f1f5f9', flexShrink: 0}} className="lib-icon-box">⏳</div>
-                      <div style={{flex: 1, minWidth: 0}}><h4 style={itemTitle} className="lib-group-title">{draft.title}</h4><p style={itemSubText} className="lib-group-sub">Suspended at assessment position: Q{draft.lastIndex + 1} ({draft.timeLeft} mins left)</p></div>
+                      <div style={{flex: 1, minWidth: 0}}><h4 style={itemTitle} className="lib-group-title">{draft.title}</h4><p style={itemSubText} className="lib-group-sub">Paused at Q{draft.lastIndex + 1} ({draft.timeLeft} mins left)</p></div>
                     </div>
                     <div className="lib-group-actions" style={{display: 'flex', gap: '10px'}}>
-                       <button onClick={() => onResumeTest?.(draft)} style={{...actionBtn, flex: 1, textAlign: 'center', background: ACCENT, color: '#fff', border: 'none'}}>Resume Session</button>
-                       <button onClick={() => handleRemove(draft.id, 'drafts', null)} style={{...actionBtn, flex: 1, textAlign: 'center', color: '#ef4444', borderColor: '#fee2e2'}}>Discard Draft</button>
+                       <button onClick={() => onResumeTest?.(draft)} style={{...actionBtn, flex: 1, textAlign: 'center', background: ACCENT, color: '#fff', border: 'none'}}>Continue Test</button>
+                       <button onClick={() => handleRemove(draft.id, 'drafts', null)} style={{...actionBtn, flex: 1, textAlign: 'center', color: '#ef4444', borderColor: '#fee2e2'}}>Delete</button>
                     </div>
                   </div>
                 ))
               )}
-              {testFilter === 'attempted' && attemptedHistory.length === 0 && <p style={emptyStateText}>No logged diagnostic evaluations found.</p>}
-              {testFilter === 'saved' && savedTests.length === 0 && <p style={emptyStateText}>No paused session draft snapshots found.</p>}
+              {testFilter === 'attempted' && attemptedHistory.length === 0 && <p style={emptyStateText}>No completed tests yet.</p>}
+              {testFilter === 'saved' && savedTests.length === 0 && <p style={emptyStateText}>No paused tests.</p>}
             </div>
           </div>
         )}

@@ -333,7 +333,7 @@ const TestPortal = ({ testData, onExit }) => {
   // --- 🔙 ONE overlay, not a nested pair. Back #1 pops it and shows the
   // pause modal (url unchanged); Back #2 is then ordinary navigation to the
   // previous page, and the unmount cleanup below leaves a resumable draft
-  // behind. The modal's "No, Resume Active Session" CLICK re-arms the guard,
+  // behind. The modal's "Continue test" CLICK re-arms the guard,
   // and a click is user activation, so that re-push is safe: Chromium marks
   // the entry a no-activation push came from as skippable, which is why a
   // marker must never be pushed in response to a Back press.
@@ -787,9 +787,9 @@ const TestPortal = ({ testData, onExit }) => {
       syncDraftToCloud();
 
       if (localStorageSaveFailed) {
-        alert("Your progress was saved, but there wasn't enough free browser storage to also cache a fast-resume copy. You can still resume it from your Library.");
+        alert("Your test is saved. You can continue it from your Library.");
       } else {
-        alert("Active test cached securely inside Drafts! 📂");
+        alert("Your test is saved. You can continue it from your Library.");
       }
       // 🧭 STEP C: deliberate Save-for-Later now covers this test's saved
       // state — the silent autosave copy is no longer needed.
@@ -814,7 +814,7 @@ const TestPortal = ({ testData, onExit }) => {
     if (!hasSections) return;
     const nextSectionIdx = stateRef.current.currentSectionIdx + 1;
     if (nextSectionIdx < data.sections.length) {
-      alert(`Section threshold limit reached. Transferring to section: "${data.sections[nextSectionIdx].name}".`);
+      alert(`The time for this section is over. Next section: "${data.sections[nextSectionIdx].name}".`);
       const firstQOfNextSec = stateRef.current.questions.findIndex(q => q.sectionIndex === nextSectionIdx);
       setCurrentSectionIdx(nextSectionIdx);
       setSectionTimeLeft(data.sections[nextSectionIdx].time * 60);
@@ -1483,13 +1483,13 @@ const TestPortal = ({ testData, onExit }) => {
                         ))}
                       </div>
                     </div>
-                    <textarea style={styles.textArea} placeholder="Type notes or supplementary response lines here..." value={answers[currentQ] || ""} onChange={(e) => setAnswers({ ...answers, [currentQ]: e.target.value })} />
+                    <textarea style={styles.textArea} placeholder="Type your answer here..." value={answers[currentQ] || ""} onChange={(e) => setAnswers({ ...answers, [currentQ]: e.target.value })} />
                   </div>
                 )}
               </div>
             ) : (
               <div style={{padding: '50px', textAlign: 'center', color: '#64748b', fontSize: '1.1rem', fontWeight: '600'}}>
-                Loading active assessment framework stream matrix...
+                Loading the question...
               </div>
             )}
           </div>
@@ -1497,7 +1497,7 @@ const TestPortal = ({ testData, onExit }) => {
 
         {!isMobile && (
           <aside style={styles.paletteSection}>
-            <div style={styles.palHeader}>Question Matrix Palette</div>
+            <div style={styles.palHeader}>Questions</div>
             <div style={styles.pGridScroll}>
               {questions.map((qObj, i) => {
                 const isLocked = isSectionalTimed && qObj.sectionIndex !== currentSectionIdx;
@@ -1505,7 +1505,7 @@ const TestPortal = ({ testData, onExit }) => {
                   <div key={i} 
                      onClick={() => {
                        if (isLocked) {
-                         alert("Security Restriction: Sectional configurations restrict navigation.");
+                         alert("You can only open the questions of the section you are in.");
                          return;
                        }
                        setCurrentQ(i);
@@ -1611,7 +1611,7 @@ const TestPortal = ({ testData, onExit }) => {
                   <div key={i}
                      onClick={() => {
                        if (isLocked) {
-                         alert("Security Restriction: Sectional configurations restrict navigation.");
+                         alert("You can only open the questions of the section you are in.");
                          return;
                        }
                        setCurrentQ(i);
@@ -1650,17 +1650,17 @@ const TestPortal = ({ testData, onExit }) => {
       {showSummary && (
         <div style={styles.overlay}>
           <div style={{...styles.modalSummary, ...(isMobile ? {width:'90vw', padding:'24px 20px'} : {})}}>
-            <div style={styles.summaryTimerHeader}>Remaining Session Timer: <strong style={{color:'#ef4444'}}>{formatTime(globalTimeLeft)}</strong></div>
-            <h2 style={{margin:'20px 0'}}>Assessment Submission Summary</h2>
+            <div style={styles.summaryTimerHeader}>Time left: <strong style={{color:'#ef4444'}}>{formatTime(globalTimeLeft)}</strong></div>
+            <h2 style={{margin:'20px 0'}}>Submit your test?</h2>
             <div style={styles.summaryGrid}>
-              <div style={styles.sumCard}><span>Total Evaluation Scales</span><strong>{questions.length}</strong></div>
-              <div style={styles.sumCard}><span>Completed Indices</span><strong style={{color:'#22c55e'}}>{attemptedCount}</strong></div>
-              <div style={styles.sumCard}><span>Unattempted Indices</span><strong style={{color:'#64748b'}}>{unattemptedCount}</strong></div>
-              <div style={styles.sumCard}><span>Pending Review</span><strong style={{color:'#f59e0b'}}>{reviewCount}</strong></div>
+              <div style={styles.sumCard}><span>Total questions</span><strong>{questions.length}</strong></div>
+              <div style={styles.sumCard}><span>Answered</span><strong style={{color:'#22c55e'}}>{attemptedCount}</strong></div>
+              <div style={styles.sumCard}><span>Not answered</span><strong style={{color:'#64748b'}}>{unattemptedCount}</strong></div>
+              <div style={styles.sumCard}><span>Marked for review</span><strong style={{color:'#f59e0b'}}>{reviewCount}</strong></div>
             </div>
             <div style={{marginTop:'35px', display:'flex', gap:'12px'}}>
               <button onClick={() => setShowSummary(false)} style={{...styles.secBtnSmall, flex:1, height:'48px'}}>Review Questions</button>
-              <button onClick={handleFinalSubmit} disabled={isSubmitting} style={{...styles.priBtn, flex:1.5, fontSize:'1rem', ...(isSubmitting ? {opacity:0.6, cursor:'not-allowed'} : {})}}>Confirm Final Submission</button>
+              <button onClick={handleFinalSubmit} disabled={isSubmitting} style={{...styles.priBtn, flex:1.5, fontSize:'1rem', ...(isSubmitting ? {opacity:0.6, cursor:'not-allowed'} : {})}}>Submit Test</button>
             </div>
           </div>
         </div>
@@ -1669,15 +1669,15 @@ const TestPortal = ({ testData, onExit }) => {
       {isPaused && (
         <div style={styles.overlay}>
           <div style={{...styles.modal, ...(isMobile ? {width:'88vw', padding:'28px 22px'} : {})}}>
-            <h2>Assessment Suspended</h2>
-            <p style={{marginBottom:'15px', fontWeight:'600'}}>Would you like to cache this execution session inside Drafts for later retrieval?</p>
+            <h2>Test paused</h2>
+            <p style={{marginBottom:'15px', fontWeight:'600'}}>Do you want to save this test and finish it later?</p>
             <div style={styles.pauseWarningBox}>
               <p style={styles.pauseWarningLine}>📎 Any uploaded photos won't be saved — you'll need to re-upload them for subjective questions when you resume.</p>
-              <p style={styles.pauseWarningLine}>🕒 Paused drafts are automatically deleted after 7 days if not resumed.</p>
+              <p style={styles.pauseWarningLine}>🕒 Paused tests are automatically deleted after 7 days if not resumed.</p>
             </div>
             <div style={{display:'flex', flexDirection:'column', gap:'12px'}}>
-              <button onClick={handleSaveForLater} style={styles.priBtn}>Yes, Save Snapshot Draft</button>
-              <button onClick={() => setIsPaused(false)} style={styles.secBtnSmall}>No, Resume Active Session</button>
+              <button onClick={handleSaveForLater} style={styles.priBtn}>Save for later</button>
+              <button onClick={() => setIsPaused(false)} style={styles.secBtnSmall}>Continue test</button>
             </div>
           </div>
         </div>

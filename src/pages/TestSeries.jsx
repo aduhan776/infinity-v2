@@ -374,10 +374,10 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
       let updatedSubs = [...subscribedExams];
       if (updatedSubs.includes(seriesName)) {
         updatedSubs = updatedSubs.filter(s => s !== seriesName);
-        alert(`Removed "${seriesName}" from Dashboard pinning.`);
+        alert(`"${seriesName}" was removed from your Dashboard.`);
       } else {
         updatedSubs.push(seriesName);
-        alert(`Bhai, Awesome! "${seriesName}" is now pinned on your Dashboard. 🚀`);
+        alert(`"${seriesName}" is now on your Dashboard.`);
       }
       setSubscribedExams(updatedSubs);
       localStorage.setItem(userKey, JSON.stringify(updatedSubs));
@@ -472,7 +472,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
         <header style={headerPanelRow} className="ts-header">
           <div>
             <h1 style={{ fontSize: isMobile ? '1.3rem' : '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.5px' }}>Test Series Hub</h1>
-            <p style={{ color: '#64748b', marginTop: '4px', fontWeight: '500', fontSize: isMobile ? '0.72rem' : '1rem' }}>Explore custom testing frameworks and enroll to track progress.</p>
+            <p style={{ color: '#64748b', marginTop: '4px', fontWeight: '500', fontSize: isMobile ? '0.72rem' : '1rem' }}>Pick a test series and start practising.</p>
           </div>
           <div style={{ display: 'flex', gap: '12px' }}>
             {/* 🛡️ Admin Verification Wrapper */}
@@ -606,7 +606,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
                     })
                   ) : (
                     <div style={emptySeriesHorizontalPlaceholder}>
-                      No test series branches deployed yet.
+                      No test series yet.
                     </div>
                   )}
                   </div>
@@ -615,7 +615,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
 
               );
             })}
-          {renderCategories.length === 0 && <p style={emptyStateTextPlaceholder}>No category path clusters found in the database grid.</p>}
+          {renderCategories.length === 0 && <p style={emptyStateTextPlaceholder}>No exam categories yet.</p>}
         </div>
 
         {isModalOpen && (
@@ -819,7 +819,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
                 return renderActiveTests.length > 0 ? (
                   renderActiveTests.map((test) => renderTestCard(test))
                 ) : (
-                  <p style={emptyStateTextPlaceholder}>No mock test packets loaded into this path layer yet.</p>
+                  <p style={emptyStateTextPlaceholder}>No tests here yet.</p>
                 );
               }
               // Sub-groups exist — show only the active one's tests (or ungrouped, if "General" is selected).

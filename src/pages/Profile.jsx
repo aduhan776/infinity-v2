@@ -84,7 +84,7 @@ const Profile = () => {
       }
     } catch (err) {
       console.error("Target Exam synchronization fault:", err);
-      alert("Error saving Target Exam change.");
+      alert("Your target exam could not be saved. Please try again.");
     } finally {
       setSavingTarget(false);
     }
@@ -94,8 +94,8 @@ const Profile = () => {
     return (
       <div style={loadingWrapper}>
         <div style={{ fontSize: '2.5rem', marginBottom: '10px' }}>🛰️</div>
-        <h3 style={{ color: '#1e293b', fontWeight: '900' }}>Loading Secured Profile Vault...</h3>
-        <p style={{ color: '#64748b', fontSize: '0.85rem' }}>Fetching live student allocation parameters from cloud database</p>
+        <h3 style={{ color: '#1e293b', fontWeight: '900' }}>Loading your profile...</h3>
+        <p style={{ color: '#64748b', fontSize: '0.85rem' }}>Please wait a moment</p>
       </div>
     );
   }
@@ -126,7 +126,7 @@ const Profile = () => {
       `}</style>
       <header className="pf-header" style={{ marginBottom: '35px' }}>
         <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Student Profile</h1>
-        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '600' }}>View your verified parameters and platform identity details.</p>
+        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '600' }}>Your account details.</p>
       </header>
 
       <div style={profileWorkspaceGrid} className="pf-grid">
@@ -148,7 +148,7 @@ const Profile = () => {
               <span className="pf-stat-count" style={{...statCountText, color: isAdmin ? '#6366f1' : '#10b981'}}>
                 {isAdmin ? 'Admin' : 'Student'}
               </span>
-              <span className="pf-stat-label" style={statLabelText}>System Role</span>
+              <span className="pf-stat-label" style={statLabelText}>Account type</span>
             </div>
           </div>
         </div>
@@ -156,7 +156,7 @@ const Profile = () => {
         {/* RIGHT CARD: CORE CONFIGURATION SETTINGS FORM */}
         <div style={settingsCard} className="pf-settings-card">
           <h3 className="pf-settings-title" style={{ margin: '0 0 25px 0', color: '#1e293b', fontWeight: '800', fontSize: '1.2rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '15px' }}>
-             ⚙️ Verified Parameters Vault
+             Account details
           </h3>
           
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -166,19 +166,19 @@ const Profile = () => {
                 <input type="text" style={{ ...inputStyle, background: '#f8fafc', color: '#64748b', cursor: 'not-allowed' }} value={fullName} readOnly />
               </div>
               <div style={{ flex: 1 }}>
-                <label style={labelStyle}>Unique System Username <span className="pf-lock-badge" style={lockBadge}>Fixed</span></label>
+                <label style={labelStyle}>Username <span className="pf-lock-badge" style={lockBadge}>Fixed</span></label>
                 <input type="text" style={{ ...inputStyle, background: '#f8fafc', color: '#64748b', cursor: 'not-allowed' }} value={username} readOnly />
               </div>
             </div>
 
             <div>
-              <label style={labelStyle}>Authenticated Email Address <span className="pf-lock-badge" style={lockBadge}>Fixed</span></label>
+              <label style={labelStyle}>Email address <span className="pf-lock-badge" style={lockBadge}>Fixed</span></label>
               <input type="email" style={{ ...inputStyle, background: '#f8fafc', color: '#64748b', cursor: 'not-allowed' }} value={email} readOnly />
             </div>
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label style={labelStyle}>Target Competitive Exam / Class Goal</label>
+                <label style={labelStyle}>Target exam / class</label>
                 {savingTarget && <span style={{ fontSize: '0.7rem', color: '#6366f1', fontWeight: 'bold' }}>Auto-saving...</span>}
               </div>
               <input 
@@ -190,7 +190,7 @@ const Profile = () => {
                 placeholder="e.g. UPSC CSE, NEET 2026, IIT-JEE" 
               />
               <span className="pf-tip" style={{ fontSize: '0.68rem', color: '#94a3b8', marginTop: '4px', display: 'block', fontWeight: '500' }}>
-                💡 Tip: This field updates automatically in the database when you click outside.
+                💡 Tip: Your target exam is saved when you leave this box.
               </span>
             </div>
           </div>

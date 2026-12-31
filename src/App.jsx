@@ -364,8 +364,8 @@ function AppShell() {
         </svg>
         {!splashZooming && (
           <>
-            <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.3rem' }}>Initializing NEUXENT...</h3>
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginTop: '5px', fontWeight: '500' }}>Securing cloud gateway database layer authentication hooks</p>
+            <h3 style={{ color: '#1e293b', fontWeight: '900', fontSize: '1.3rem' }}>Loading NEUXENT...</h3>
+            <p style={{ color: '#64748b', fontSize: '0.85rem', marginTop: '5px', fontWeight: '500' }}>Please wait a moment</p>
           </>
         )}
       </div>
@@ -563,7 +563,7 @@ function AppShell() {
         <div style={modalOverlay}>
           <div style={inviteModal}>
             <h2 style={{color: '#000000', margin: '0 0 10px 0'}}>🎁 Test Invitation!</h2>
-            <p style={{fontWeight: '600', color: '#475569', fontSize: '0.9rem'}}>Bhai, tere dost ne tere liye ek mock test share kiya hai.</p>
+            <p style={{fontWeight: '600', color: '#475569', fontSize: '0.9rem'}}>A friend has shared a mock test with you.</p>
             <div style={inviteCard}>
                <div style={{fontSize: '0.75rem', color: '#94a3b8', fontWeight: '700'}}>TEST TITLE</div>
                <div style={{fontWeight: '800', color: '#000', marginTop: '4px'}}>{sharedTestInvite.title}</div>
@@ -583,11 +583,11 @@ function AppShell() {
       {showLogoutModal && (
         <div style={modalOverlay}>
           <div style={inviteModal}>
-            <h2 style={{color: '#000000', margin: '0 0 10px 0'}}>🛑 Sign Out Session</h2>
-            <p style={{fontWeight: '600', color: '#475569', fontSize: '0.9rem'}}>Bhai, kya tu sach mein apna active practice session close karna chahta hai?</p>
+            <h2 style={{color: '#000000', margin: '0 0 10px 0'}}>Sign out?</h2>
+            <p style={{fontWeight: '600', color: '#475569', fontSize: '0.9rem'}}>Do you want to sign out of your account?</p>
             <div style={{display: 'flex', gap: '10px', marginTop: '25px'}}>
-              <button style={cancelBtn} onClick={() => setShowLogoutModal(false)}>Nahi, Ruuk</button>
-              <button style={confirmBtn} onClick={handleSignOutAction}>Sign Out Securely</button>
+              <button style={cancelBtn} onClick={() => setShowLogoutModal(false)}>Cancel</button>
+              <button style={confirmBtn} onClick={handleSignOutAction}>Sign Out</button>
             </div>
           </div>
         </div>
@@ -670,7 +670,7 @@ function AppShell() {
             
             <button onClick={() => setShowLogoutModal(true)} style={{ color: '#64748b', padding: '10px 14px', marginTop: '12px' }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-              Log Out Session
+              Log Out
             </button>
 
             <div style={upgradeSectionCard}>

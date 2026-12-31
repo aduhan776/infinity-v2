@@ -254,7 +254,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
                   </svg>
                 </div>
                 <h3 style={{ margin: '0 0 2px 0', fontSize: isMobile ? '0.8rem' : '1.15rem', fontWeight: '700', color: '#1A1A2E' }}>AI Lab Generated</h3>
-                <p style={{ fontSize: isMobile ? '0.64rem' : '0.8rem', color: '#6B7280', margin: isMobile ? '0 0 6px 0' : '0 0 12px 0', fontWeight: '500' }}>{aiLabTests.length} custom tests compiled.</p>
+                <p style={{ fontSize: isMobile ? '0.64rem' : '0.8rem', color: '#6B7280', margin: isMobile ? '0 0 6px 0' : '0 0 12px 0', fontWeight: '500' }}>{aiLabTests.length} custom tests</p>
                 <button type="button" className="nx-explore-btn" onClick={(e) => { e.stopPropagation(); setShowAiFolderModal(true); }} style={{ ...exploreSeriesSolidActionBtn, padding: isMobile ? '6px' : exploreSeriesSolidActionBtn.padding, fontSize: isMobile ? '0.66rem' : exploreSeriesSolidActionBtn.fontSize }}>Explore Series →</button>
               </div>
 
@@ -265,7 +265,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
                     <svg width={isMobile ? "12" : "20"} height={isMobile ? "12" : "20"} viewBox="0 0 24 24" fill="none" stroke="#6B7280" strokeWidth="2.5"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
                   </div>
                   <h3 style={{ margin: '0 0 2px 0', fontSize: isMobile ? '0.8rem' : '1.15rem', fontWeight: '600', color: '#1A1A2E' }}>{folder}</h3>
-                  <p style={{ fontSize: isMobile ? '0.64rem' : '0.8rem', color: '#6B7280', margin: isMobile ? '0 0 6px 0' : '0 0 12px 0', fontWeight: '500' }}>Tracked inside dashboard stream.</p>
+                  <p style={{ fontSize: isMobile ? '0.64rem' : '0.8rem', color: '#6B7280', margin: isMobile ? '0 0 6px 0' : '0 0 12px 0', fontWeight: '500' }}>Test series</p>
                   <button type="button" className="nx-explore-btn" onClick={() => handleExploreRedirect(folder)} style={{ ...exploreSeriesSolidActionBtn, padding: isMobile ? '6px' : exploreSeriesSolidActionBtn.padding, fontSize: isMobile ? '0.66rem' : exploreSeriesSolidActionBtn.fontSize }}>Explore Series →</button>
                 </div>
               ))}
@@ -276,7 +276,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
         {!isMobile && (
         <div style={rightSidebarMetricsFixedArea}>
           <h3 style={{ color: '#1A1A2E', margin: '0 0 4px 0', fontWeight: '600', fontSize: '1rem' }}>Your Progress Overview</h3>
-          <p style={{ color: '#9CA3AF', fontSize: '0.7rem', margin: '0 0 16px 0', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Live Platform Index</p>
+          <p style={{ color: '#9CA3AF', fontSize: '0.7rem', margin: '0 0 16px 0', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Your practice, tests and streak</p>
 
           <div style={verticalMetricsStackGapLayout}>
             <div style={glanceStatMetricCard}>
@@ -287,7 +287,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
                 </div>
               </div>
               <div style={glanceCardLargeMetricNumber}>{brainFeedCount}</div>
-              <div style={glanceCardBottomTrendingIndicatorLine}><span style={{ color: '#0F6E56', marginRight: '4px' }}>Live</span> metrics track active</div>
+              <div style={glanceCardBottomTrendingIndicatorLine}><span style={{ color: '#0F6E56', marginRight: '4px' }}>All time</span></div>
             </div>
 
             <div style={glanceStatMetricCard}>
@@ -298,7 +298,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
                 </div>
               </div>
               <div style={glanceCardLargeMetricNumber}>{totalTests}</div>
-              <div style={glanceCardBottomTrendingIndicatorLine}><span style={{ color: '#0F6E56', marginRight: '4px' }}>Sync</span> database node connected</div>
+              <div style={glanceCardBottomTrendingIndicatorLine}><span style={{ color: '#0F6E56', marginRight: '4px' }}>All time</span></div>
             </div>
 
             <div style={glanceStatMetricCard}>
@@ -354,7 +354,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
                   </div>
                 ))
               ) : (
-                <p style={{ color: '#9CA3AF', fontSize: '0.85rem', textAlign: 'center', margin: '20px 0', fontWeight: '500', fontStyle: 'italic' }}>No compiled AI tests found. Create one inside AI Lab!</p>
+                <p style={{ color: '#9CA3AF', fontSize: '0.85rem', textAlign: 'center', margin: '20px 0', fontWeight: '500', fontStyle: 'italic' }}>No AI tests yet. Create one in AI Labs.</p>
               )}
             </div>
           </div>
@@ -389,11 +389,11 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
       {folderToUnpin && (
         <div style={modalOverlayStyle} onClick={() => setFolderToUnpin(null)}>
           <div style={modalCardStyle} onClick={e => e.stopPropagation()}>
-            <h3 style={{ margin: '0 0 10px 0', color: '#1A1A2E', fontWeight: '700', fontSize: '1.35rem' }}>Unpin Exam Series?</h3>
-            <p style={{ margin: '0 0 25px 0', color: '#6B7280', fontSize: '0.9rem', fontWeight: '500' }}>Bhai, kya tu sach mein "{folderToUnpin}" series ko Dashboard se unpin karna chahta hai?</p>
+            <h3 style={{ margin: '0 0 10px 0', color: '#1A1A2E', fontWeight: '700', fontSize: '1.35rem' }}>Unpin this series?</h3>
+            <p style={{ margin: '0 0 25px 0', color: '#6B7280', fontSize: '0.9rem', fontWeight: '500' }}>Do you want to remove "{folderToUnpin}" from your Dashboard?</p>
             <div style={{ display: 'flex', gap: '12px', width: '100%' }}>
               <button onClick={() => setFolderToUnpin(null)} style={cancelBtnStyle}>Cancel</button>
-              <button onClick={handleConfirmUnpin} style={confirmUnpinBtnStyle}>Unpin Now</button>
+              <button onClick={handleConfirmUnpin} style={confirmUnpinBtnStyle}>Unpin</button>
             </div>
           </div>
         </div>
