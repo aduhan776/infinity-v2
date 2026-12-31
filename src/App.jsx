@@ -19,6 +19,8 @@ import { supabase } from './supabaseClient';
 import { deriveUsernameFromEmail } from './utils/authHelpers';
 import { UserDataProvider, useUserData } from './context/UserDataContext';
 import { OrdersProvider } from './context/OrdersContext';
+import { UnfinishedSessionProvider } from './context/UnfinishedSessionContext';
+import { removeOldDeviceCopies } from './utils/autosave';
 import NotificationBell from './components/NotificationBell';
 import useBackClose from './hooks/useBackClose';
 import TestRouteGate from './components/TestRouteGate';
@@ -270,9 +272,7 @@ function AppShell() {
     const params = new URLSearchParams(window.location.search);
     const sharedAttemptId = params.get('attemptId');
     const sharedTestId = params.get('testId');
-    // Whole test reports used to be kept here and filled up the browser storage
-    // that autosave needs. Attempts are read from the server now.
-    try { localStorage.removeItem('infinity_test_history'); } catch { /* storage blocked: nothing to clean up */ }
+    removeOldDeviceCopies();
     if (sharedAttemptId) {
       // AnalysisPortal loads the attempt by its id.
       navigate('/analysis-portal/' + encodeURIComponent(sharedAttemptId), { replace: true });
@@ -863,7 +863,9 @@ function App() {
   return (
     <UserDataProvider>
       <OrdersProvider>
-        <AppShell />
+        <UnfinishedSessionProvider>
+          <AppShell />
+        </UnfinishedSessionProvider>
       </OrdersProvider>
     </UserDataProvider>
   );

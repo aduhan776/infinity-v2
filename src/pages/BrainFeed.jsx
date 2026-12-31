@@ -7,6 +7,7 @@ import { hasOnlyFigures } from '../utils/figures';
 import LatexText from '../components/LatexText'; // 👈 YEH IMPORT GAYAB THA BHAI, AB FIXED HAI!
 import { useUserData } from '../context/UserDataContext';
 import { useOrders } from '../context/OrdersContext';
+import { TAB_SESSION_KEY, useUnfinishedSession } from '../context/UnfinishedSessionContext';
 import { BuildingCard, OrderBanner } from '../components/OrderStatus';
 import { NO_CONNECTION, orderNote } from '../utils/orders';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
@@ -19,6 +20,14 @@ import useQuestionReports from '../hooks/useQuestionReports';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
+
+// The session this tab was in the middle of, before the page was reloaded.
+function readTabSession() {
+  try {
+    const [id, idx] = (sessionStorage.getItem(TAB_SESSION_KEY) || '').split('|');
+    return id ? { id, idx: Number(idx) || 0 } : null;
+  } catch { return null; }
+}
 
 // --- 📏 DYNAMIC QUESTION FONT SIZE: longer questions shrink so options never overflow the card frame ---
 const getQuestionFontSize = (text, isMobile) => {
@@ -212,9 +221,6 @@ const BrainFeed = () => {
     fetchBrainfeedHistory();
   };
 
-  const handleOpenNewSessionForm = () => {
-    setLandingView('form');
-  };
 
   const handleBackToChoice = () => {
     setLandingView('choice');
@@ -320,26 +326,13 @@ const BrainFeed = () => {
       if (!isFeedActive || sessionMode !== 'live' || !sessionUUIDRef.current) return;
       if (questions.length === 0) return;
 
-      const attempted = Object.keys(selectedAnswers).length;
-      if (attempted === 0) return; // nothing answered yet — nothing worth saving
+      if (Object.keys(selectedAnswers).length <= savedCountRef.current) return; // everything is saved
 
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (!session?.access_token) return;
 
-        const correct = Object.values(answerResults).filter(r => r.isCorrect).length;
-        const questionIds = questions.map(q => q.id);
-        const answersArray = questions.map((_, idx) => (selectedAnswers[idx] !== undefined ? selectedAnswers[idx] : null));
-
-        const payload = JSON.stringify({
-          accessToken: session.access_token,
-          sessionUUID: sessionUUIDRef.current,
-          questionIds,
-          answers: answersArray,
-          attempted,
-          correct,
-          exam, subjectSection, subject
-        });
+        const payload = JSON.stringify({ accessToken: session.access_token, ...sessionPayload(selectedAnswers) });
 
         navigator.sendBeacon(
           `${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/beacon-save`,
@@ -353,45 +346,40 @@ const BrainFeed = () => {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isFeedActive, sessionMode, questions, selectedAnswers, answerResults, exam, subjectSection, subject]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFeedActive, sessionMode, questions, selectedAnswers, exam, subjectSection, subject]);
 
-  // --- 🧭 PHASE 4: BRAINFEED SESSION RESUME (local-only) ---
-  // Two different situations, two different behaviors:
-  //   • RELOAD mid-session (same browser tab/session) → resume silently,
-  //     exactly like TestPortal's autosave — no modal, no interruption.
-  //   • FRESH VISIT to BrainFeed (a different/new tab session, or coming
-  //     back later) with a saved-but-not-finished session sitting around
-  //     → ask first, with details (exam/subject/topic/progress), never
-  //     silently drop them into an old session or silently discard it.
-  //
-  // The distinguishing signal: sessionStorage is unique per browser tab and
-  // is cleared when that tab closes, but survives a same-tab reload —
-  // unlike localStorage (survives everything) or React state (survives
-  // nothing). So: a sessionStorage marker present = "this is the same tab
-  // that was running the session, just reloaded" = silent resume.
-  // Marker absent but a localStorage session exists = "new tab/visit,
-  // stumbled on an old unfinished session" = ask first.
-  const BRAINFEED_SESSION_KEY = 'infinity_brainfeed_session';
-  const BRAINFEED_TAB_MARKER_KEY = 'infinity_brainfeed_active_tab';
-  const [resumePrompt, setResumePrompt] = useState(null); // null = not checked yet / none found
-  const [isRestoringSilently, setIsRestoringSilently] = useState(true); // true until the initial check completes
+  // --- ▶️ GOING ON WITH A SESSION ---
+  // Sessions live only on the server: every answer is saved there at once, so a
+  // session can be continued on any device. Two different situations:
+  //   • RELOAD in the middle of a session: it opens again by itself. The tab
+  //     remembers which one ("<session id>|<question>"), until the tab is closed.
+  //   • Opening BrainFeed with an unfinished session: ask first ("Resume your
+  //     session?"). The app has looked for one before this page opens, see
+  //     context/UnfinishedSessionContext.jsx.
+  // The question comes only on the first screen of BrainFeed, never while the
+  // student is filling in the form.
+  const { unfinished, setUnfinished, dismissUnfinished } = useUnfinishedSession();
+  const [reloadedSession] = useState(() => (location.state?.orderId ? null : readTabSession()));
+  const [isReopening, setIsReopening] = useState(Boolean(reloadedSession));
+  const [hasLeftStart, setHasLeftStart] = useState(false); // a session was opened: do not ask when it ends
+  const [wantsForm, setWantsForm] = useState(false);       // "Start Practice" was pressed before the answer was known
+  const resumePrompt = !isReopening && !isFeedActive && !hasLeftStart && landingView === 'choice' ? unfinished : null;
 
-  // 🐛 TDZ FIX: these two are defined here — ABOVE every function that calls
-  // them — because `const` arrow functions are in the temporal dead zone
-  // until their definition line runs. handleDiscardSession (below) calls
-  // clearSavedBrainFeedSession, and handleSaveToLibrary calls
-  // showSaveErrorFlash; with both defined further down the file, those calls
-  // threw "Cannot access '...' before initialization" and blanked the page.
-
-  // Clearing the saved session belongs only at points where the session is
-  // genuinely, finally done — not inside the shared reset function used by
-  // every exit path (that broke "Save and Exit").
-  const clearSavedBrainFeedSession = () => {
-    try {
-      localStorage.removeItem(BRAINFEED_SESSION_KEY);
-      sessionStorage.removeItem(BRAINFEED_TAB_MARKER_KEY);
-    } catch (e) { /* ignore */ }
+  const forgetTabSession = () => {
+    try { sessionStorage.removeItem(TAB_SESSION_KEY); } catch { /* storage blocked */ }
   };
+
+  // The form opens only when it is clear that there is nothing to go on with.
+  const handleOpenNewSessionForm = () => {
+    setHasLeftStart(false); // back on the first screen after a session: ask now
+    setWantsForm(true);
+  };
+  useEffect(() => {
+    if (!wantsForm || unfinished === undefined) return;
+    if (!unfinished) setLandingView('form'); // eslint-disable-line react-hooks/set-state-in-effect
+    setWantsForm(false);
+  }, [wantsForm, unfinished]);
 
   // Small, non-blocking inline error line — auto-dismisses after ~3.5s.
   const showSaveErrorFlash = () => {
@@ -400,25 +388,20 @@ const BrainFeed = () => {
     saveErrorFlashTimerRef.current = setTimeout(() => setSaveErrorFlash(''), 3500);
   };
 
-  const restoreSession = (saved) => {
+  const showSession = (saved) => {
     const restoredIdx = saved.currentIdx || 0;
     setQuestions(saved.questions);
     setSelectedAnswers(saved.selectedAnswers || {});
     setAnswerResults(saved.answerResults || {});
-    // Keep the "Saved" badges too (older snapshots won't have this — fine).
     setSavedStatus(saved.savedStatus || {});
     setCurrentIdx(restoredIdx);
     setExam(saved.exam || '');
     setSubjectSection(saved.subjectSection || '');
     setSubject(saved.subject || '');
     setSessionTarget({ examPick: saved.examPick || null, topicOption: saved.topicOption || null });
-    // 🆕 Restore the same sessionUUID this saved session was using, so that
-    // completing it now updates the same brainfeed_sessions row (and a
-    // Load More batch builds its paid reference from it) instead of
-    // creating a duplicate.
-    const restoredUUID = saved.sessionUUID || crypto.randomUUID();
-    sessionUUIDRef.current = restoredUUID;
-    setSessionUUID(restoredUUID);
+    sessionUUIDRef.current = saved.sessionUUID;
+    setSessionUUID(saved.sessionUUID);
+    setHasLeftStart(true);
     setIsFeedActive(true);
     setSessionMode('live');
     // 📱 MOBILE: position is driven by native scroll (scroll-snap), not the
@@ -432,47 +415,26 @@ const BrainFeed = () => {
     }
   };
 
+  // A reload in the middle of a session.
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(BRAINFEED_SESSION_KEY);
-      const saved = raw ? JSON.parse(raw) : null;
-      const hasSavedSession = saved && Array.isArray(saved.questions) && saved.questions.length > 0;
-      const isSameTabReload = sessionStorage.getItem(BRAINFEED_TAB_MARKER_KEY) === '1' && !location.state?.orderId;
-
-      if (hasSavedSession && isSameTabReload) {
-        // Reload mid-session — restore silently, no modal.
-        restoreSession(saved);
-        setResumePrompt(false);
-        setIsRestoringSilently(false);
-        return;
-      }
-      if (hasSavedSession) {
-        // Fresh visit, an unfinished session is sitting there — ask first.
-        setResumePrompt(saved);
-        setIsRestoringSilently(false);
-        return;
-      }
-    } catch (e) {
-      console.error("Failed to read saved BrainFeed session:", e);
-    }
-    setResumePrompt(false);
-    setIsRestoringSilently(false);
+    if (!reloadedSession) return;
+    openSession(reloadedSession.id, { at: reloadedSession.idx, silent: true }).finally(() => setIsReopening(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Mark this tab as "actively running BrainFeed" for as long as a live
-  // session is in progress — this is what lets a same-tab reload be told
-  // apart from a genuinely fresh visit.
   useEffect(() => {
-    if (isFeedActive && sessionMode === 'live') {
-      sessionStorage.setItem(BRAINFEED_TAB_MARKER_KEY, '1');
-    }
-  }, [isFeedActive, sessionMode]);
+    if (!isFeedActive || sessionMode !== 'live') return;
+    try { sessionStorage.setItem(TAB_SESSION_KEY, `${sessionUUID}|${currentIdx}`); } catch { /* storage blocked */ }
+    return forgetTabSession; // left inside the app; a reload does not come here
+  }, [isFeedActive, sessionMode, sessionUUID, currentIdx]);
+
+  // What "Resume your session?" would say if the student left now, however that happens.
+  const noteProgress = (id, labels, total, answered) => setUnfinished(answered < total ? { id, ...labels, total, answered } : null);
 
   // --- 📂 OPEN A SESSION THE SERVER HAS BUILT ---
   // A new one starts at question 1. After "Load More" it goes on at the first
   // question without an answer, with the earlier answers in place.
-  const openSession = async (sessionId) => {
+  // at: the question to show (after a reload). silent: say nothing if it fails.
+  const openSession = async (sessionId, { at, silent } = {}) => {
     setOpeningSessionId(sessionId);
     try {
       const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/sessions/${sessionId}`, { method: 'GET' });
@@ -480,45 +442,38 @@ const BrainFeed = () => {
       if (!data.success) throw new Error(data.error);
       const { session } = data;
 
-      // Answers this device has and the server does not (the app was closed
-      // before they were saved).
-      let local = null;
-      try { local = JSON.parse(localStorage.getItem(BRAINFEED_SESSION_KEY)); } catch { /* nothing usable stored */ }
-      const localAnswers = {};
-      if (local?.sessionUUID === sessionId) {
-        local.questions.forEach((q, i) => { if (local.selectedAnswers?.[i] !== undefined) localAnswers[q.id] = local.selectedAnswers[i]; });
-      }
-
       const openQuestions = session.questions.map(toFeedQuestion);
       const answers = {};
       const results = {};
       const saved = {};
       session.questions.forEach((q, i) => {
-        const answer = session.answers[i] ?? localAnswers[q.id];
-        if (answer !== undefined && answer !== null) {
+        const answer = session.answers[i];
+        if (answer !== null) {
           answers[i] = answer;
           results[i] = { isCorrect: answer === openQuestions[i].correct, correctOptionIndex: openQuestions[i].correct, explanation: openQuestions[i].explanation };
         }
         if (q.saved) saved[i] = true;
       });
       const firstOpen = openQuestions.findIndex((_, i) => answers[i] === undefined);
-      setLoading(false); // before the cards are shown, so that restoreSession can scroll to the right one
-      restoreSession({
+      setLoading(false); // before the cards are shown, so that showSession can scroll to the right one
+      showSession({
         questions: openQuestions, selectedAnswers: answers, answerResults: results, savedStatus: saved,
-        currentIdx: Math.max(0, firstOpen), sessionUUID: sessionId,
+        currentIdx: at < openQuestions.length ? at : firstOpen === -1 ? openQuestions.length - 1 : firstOpen, sessionUUID: sessionId,
         exam: session.exam, subjectSection: session.subjectSection, subject: session.subject || session.label,
         examPick: session.examPick, topicOption: session.topicOption
       });
       setHasLoadedMore(openQuestions.length > 15);
       setShowWarning(false);
       setShowEndModal(false);
-      setResumePrompt(false);
+      savedCountRef.current = Object.keys(answers).length;
+      noteProgress(sessionId, { exam: session.exam, subjectSection: session.subjectSection, subject: session.subject || session.label }, openQuestions.length, savedCountRef.current);
       const own = feedOrders.filter(o => o.sessionId === sessionId && o.status === 'ready');
       markSeen(own.map(o => o.id));
       const note = own.filter(o => !o.seen).map(orderNote).find(Boolean);
       if (note) setCustomAlert({ show: true, title: 'A Few Questions Are Missing', message: note });
     } catch (err) {
       console.error("Could not open the session:", err);
+      if (silent) { forgetTabSession(); return; }
       setCustomAlert({ show: true, title: 'Could Not Open Session', message: 'Your session is saved, but it could not be opened right now. Please try again from "View Past Sessions".' });
       setLandingView('choice');
     } finally {
@@ -536,20 +491,19 @@ const BrainFeed = () => {
     }
   };
 
-  // --- 🔔 Opened from the bell. An older unfinished session on this device is
-  // asked about first ("Resume your session?"); the new one opens after "Start
-  // Fresh" and otherwise keeps waiting. ---
+  // --- 🔔 Opened from the bell. An older unfinished session is asked about first
+  // ("Resume your session?"); the new one opens after "Start Fresh" and
+  // otherwise keeps waiting. ---
   const [pendingOrderId, setPendingOrderId] = useState(location.state?.orderId || null);
   const pendingOrder = orders.find(o => o.id === pendingOrderId) || null;
   useEffect(() => {
-    if (!pendingOrder || resumePrompt === null) return;
-    if (resumePrompt && resumePrompt.sessionUUID !== pendingOrder.sessionId) return; // wait for the choice
+    if (!pendingOrder || unfinished === undefined) return;
+    if (unfinished && unfinished.id !== pendingOrder.sessionId) return; // wait for the choice
     if (location.state?.orderId) navigate(location.pathname, { replace: true, state: null });
     setPendingOrderId(null); // eslint-disable-line react-hooks/set-state-in-effect
-    setResumePrompt(false);
     showOrder(pendingOrder);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingOrder?.id, resumePrompt]);
+  }, [pendingOrder?.id, unfinished]);
 
   // --- ⏳ The order this page waits for has finished ---
   const watchedStatus = watchedOrder?.status;
@@ -571,75 +525,51 @@ const BrainFeed = () => {
   }, [watchedStatus]);
 
   const handleResumeSession = () => {
-    if (!resumePrompt) return;
     setPendingOrderId(null);
-    restoreSession(resumePrompt);
-    setResumePrompt(false);
+    setWantsForm(false);
+    openSession(unfinished.id);
+  };
+  // "Start Fresh": the answers given so far stay under Past Sessions.
+  const handleDiscardSession = () => {
+    dismissUnfinished();
+    if (!pendingOrder) setLandingView('form');
   };
 
-  const handleDiscardSession = async () => {
-    // 🆕 Before discarding, make sure whatever was answered actually made it
-    // to brainfeed_sessions — this specifically covers the case where the
-    // student never got a chance to trigger a normal save (e.g. an actual
-    // app crash, not a graceful "Save and Exit"), so no row exists yet at
-    // all. If a row already exists (from a prior Save and Exit or beacon
-    // save), this just re-saves the same data — harmless, same sessionUUID.
-    if (resumePrompt && resumePrompt.sessionUUID) {
-      const answersData = resumePrompt.selectedAnswers || {};
-      const resultsData = resumePrompt.answerResults || {};
-      const attempted = Object.keys(answersData).length;
-
-      if (attempted > 0) {
-        const correct = Object.values(resultsData).filter(r => r.isCorrect).length;
-        const questionIds = (resumePrompt.questions || []).map(q => q.id);
-        const answersArray = (resumePrompt.questions || []).map((_, idx) => (answersData[idx] !== undefined ? answersData[idx] : null));
-
-        try {
-          await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/complete-session`, {
-            method: 'POST',
-            body: JSON.stringify({
-              sessionUUID: resumePrompt.sessionUUID,
-              questionIds,
-              answers: answersArray,
-              attempted,
-              correct,
-              isCompleted: false,
-              exam: resumePrompt.exam,
-              subjectSection: resumePrompt.subjectSection,
-              subject: resumePrompt.subject
-            })
-          });
-        } catch (err) {
-          // Best-effort — if this fails, the credit ledger row still exists
-          // as a record that a credit was spent, even if the content isn't saved.
-          console.warn("Could not save partial session before discarding:", err);
-        }
-      }
-    }
-
-    clearSavedBrainFeedSession();
-    // The old sessionUUID is left as-is now that its data (if any) is saved —
-    // we just stop referencing it going forward.
-    sessionUUIDRef.current = null;
-    setSessionUUID(null);
-    setResumePrompt(false);
-  };
-
-  // Keep the saved session in sync while a live session is actually in progress.
-  useEffect(() => {
-    if (!isFeedActive || sessionMode !== 'live' || questions.length === 0) return;
+  // --- ☁️ SAVING THE ANSWERS ---
+  // Every answer goes to the server at once, always with all answers so far: one
+  // that did not arrive (no connection) comes along with the next one, or as
+  // soon as the connection is back. Returns false when it did not work.
+  const savedCountRef = useRef(0); // answers the server has
+  const saveAnswers = async (answersData = selectedAnswers) => {
+    const count = Object.keys(answersData).length;
+    if (sessionMode !== 'live' || count <= savedCountRef.current) return true;
     try {
-      localStorage.setItem(BRAINFEED_SESSION_KEY, JSON.stringify({
-        questions, selectedAnswers, answerResults, savedStatus, currentIdx,
-        exam, subjectSection, subject,
-        examPick: sessionTarget ? sessionTarget.examPick : null,
-        topicOption: sessionTarget ? sessionTarget.topicOption : null,
-        sessionUUID: sessionUUIDRef.current
-      }));
-    } catch (e) {
-      console.error("Failed to save BrainFeed session locally:", e);
+      const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/complete-session`, {
+        method: 'POST',
+        body: JSON.stringify(sessionPayload(answersData))
+      });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.error);
+      savedCountRef.current = Math.max(savedCountRef.current, count);
+      return true;
+    } catch (err) {
+      console.warn("The answers could not be saved (tried again later):", err);
+      return false;
     }
-  }, [questions, selectedAnswers, answerResults, savedStatus, currentIdx, isFeedActive, sessionMode, sessionTarget]);
+  };
+  const sessionPayload = (answersData) => ({
+    sessionUUID: sessionUUIDRef.current,
+    questionIds: questions.map(q => q.id),
+    answers: questions.map((_, idx) => answersData[idx] ?? null),
+    exam, subjectSection, subject
+  });
+  useEffect(() => {
+    if (!isFeedActive || sessionMode !== 'live') return;
+    const onOnline = () => saveAnswers();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFeedActive, sessionMode, selectedAnswers]);
 
   // --- 🏁 Fires the end-of-session summary — called either after the 7s grace period
   // on the last question, or the moment the person tries to interact with it again.
@@ -648,7 +578,7 @@ const BrainFeed = () => {
     awaitingCompletionRef.current = false;
     clearTimeout(lastQuestionTimerRef.current);
     const data = pendingCompletionDataRef.current;
-    if (sessionMode === 'live') saveSessionMetricsToProfile(data?.answers, data?.results);
+    if (sessionMode === 'live') saveSessionMetricsToProfile(data?.answers);
     setShowEndModal(true);
   };
 
@@ -943,12 +873,14 @@ const BrainFeed = () => {
     }).catch(err => console.warn("Ledger update skipped for this question (non-blocking):", err));
 
     pendingLedgerWritesRef.current.push(ledgerWritePromise);
+    if (sessionMode === 'live') noteProgress(sessionUUIDRef.current, { exam, subjectSection, subject }, questions.length, Object.keys(updatedAnswers).length);
+    saveAnswers(updatedAnswers);
 
     // 🏁 On the LAST card, don't jump to the summary immediately — give the person
     // 7 seconds to sit with their answer, or end early the moment they try to
     // scroll again (whichever happens first).
     if (isMobile && lockedIdx === questions.length - 1) {
-      pendingCompletionDataRef.current = { answers: updatedAnswers, results: updatedResults };
+      pendingCompletionDataRef.current = { answers: updatedAnswers };
       awaitingCompletionRef.current = true;
       clearTimeout(lastQuestionTimerRef.current);
       lastQuestionTimerRef.current = setTimeout(() => {
@@ -963,38 +895,19 @@ const BrainFeed = () => {
   // populate metricsSummary exactly as before) but also atomically saves the
   // brainfeed_sessions record and logs the credit_transactions ledger row —
   // neither of which a client-side write could safely do.
-  const saveSessionMetricsToProfile = async (answersOverride, resultsOverride, isCompleted = true) => {
+  const saveSessionMetricsToProfile = async (answersOverride) => {
     const answersData = answersOverride || selectedAnswers;
-    const resultsData = resultsOverride || answerResults;
-    const attempted = Object.keys(answersData).length;
-    if (attempted === 0) return;
-
-    const correct = Object.values(resultsData).filter(r => r.isCorrect).length;
-
-    // question_ids / answers arrays, index-aligned (index = question position in this session).
-    const questionIds = questions.map(q => q.id);
-    const answersArray = questions.map((_, idx) => (answersData[idx] !== undefined ? answersData[idx] : null));
-
-    // Fall back to a fresh UUID only if somehow no credit-deduction call ever ran
-    // for this session (shouldn't normally happen — defensive only).
-    const activeSessionUUID = sessionUUIDRef.current || crypto.randomUUID();
+    if (Object.keys(answersData).length === 0) return;
 
     try {
       const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/brainfeed/complete-session`, {
         method: 'POST',
-        body: JSON.stringify({
-          sessionUUID: activeSessionUUID,
-          questionIds,
-          answers: answersArray,
-          attempted,
-          correct,
-          isCompleted,
-          exam, subjectSection, subject
-        })
+        body: JSON.stringify(sessionPayload(answersData))
       });
       const data = await response.json();
 
       if (data.success) {
+        savedCountRef.current = Math.max(savedCountRef.current, Object.keys(answersData).length);
         setMetricsSummary(data.metricsSummary);
 
         // 🌐 Push the new lifetime totals the backend just returned into the
@@ -1061,25 +974,26 @@ const BrainFeed = () => {
       setShowExitWarning(true);
     } else {
       if (sessionMode === 'live') saveSessionMetricsToProfile();
-      clearSavedBrainFeedSession(); // every question answered — nothing left to resume
       handleForceClearFeed();
     }
   };
 
-  // 🐛 FIX: leaving via the browser Back button used to fall through a gap.
-  // Back press #1 opened the exit-warning modal, which DISARMED the guard, so
-  // Back press #2 left the route with no exit handler running at all: the
-  // "same tab" marker stayed set and the next BrainFeed open in this tab
-  // silently resumed instead of offering Continue / Start Fresh. The nested
-  // guard below routes that second press here instead — the same save-and-
-  // leave the "Save and Exit" button performs.
-  const exitSessionSavingProgress = () => {
-    saveSessionMetricsToProfile(undefined, undefined, false);
+  // Leaving in the middle ("Save and Exit", or Back twice). Normally every answer
+  // is saved already. If the last ones are not (no connection), the button says so
+  // and the session stays open; after Back the page is gone in any case.
+  const [isLeaving, setIsLeaving] = useState(false);
+  const leaveSession = async (canStay) => {
+    if (sessionMode === 'live') {
+      setIsLeaving(true);
+      const saved = await (canStay ? saveAnswers() : Promise.race([saveAnswers(), Promise.resolve(true)]));
+      setIsLeaving(false);
+      if (!saved) {
+        setCustomAlert({ show: true, title: 'No Connection', message: 'Your last answers could not be saved. Please check your internet connection and try again.' });
+        setShowExitWarning(false);
+        return;
+      }
+    }
     handleForceClearFeed();
-    // Deliberately leaving, so the next open in this tab must ASK rather than
-    // resume silently. The saved session data itself is kept, for that modal
-    // to offer. (The "Save and Exit" button does the same thing inline.)
-    try { sessionStorage.removeItem(BRAINFEED_TAB_MARKER_KEY); } catch (e) { /* ignore */ }
     navigate('/dashboard');
   };
 
@@ -1106,14 +1020,13 @@ const BrainFeed = () => {
   // re-runs it — that is what keeps it from re-pushing during a Back press.
   useEffect(() => {
     if (!isFeedActive) return;
-    const id = registerOverlay(() => exitSessionSavingProgress());
+    const id = registerOverlay(() => leaveSession(false));
     return () => unregisterOverlay(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isFeedActive]);
 
   // INNER: shows the warning first. handleTriggerExit's own "everything
-  // answered" branch exits directly without setting showExitWarning, and
-  // clears the marker itself via clearSavedBrainFeedSession.
+  // answered" branch exits directly without setting showExitWarning.
   useEffect(() => {
     if (!isFeedActive || showExitWarning) return;
     const id = registerOverlay(() => handleTriggerExit());
@@ -1135,18 +1048,6 @@ const BrainFeed = () => {
     setShowEndModal(false);
     setSessionMode('live');
     setHasLoadedMore(false);
-    // 🐛 FIX: this used to also clear the saved BrainFeed session here, but
-    // handleForceClearFeed runs on *every* exit path — including "Save and
-    // Exit", which is meant to preserve progress for later, not discard it.
-    // The saved session should only ever be cleared when the student
-    // explicitly chooses "Start Fresh" on the resume modal (see
-    // handleDiscardSession) — never as a side effect of leaving the screen.
-    // Note: sessionUUID is intentionally NOT cleared here for the same reason
-    // — "Save and Exit" needs it preserved so a later "Continue Session" can
-    // finish updating the same brainfeed_sessions row. It's only reset in
-    // handleDiscardSession (Start Fresh) and freshly regenerated the next
-    // time fetchBrainFeedPacket(false) runs for a genuinely new session.
-
     // 🆕 Back to the 2-card choice screen (not straight into the form). The
     // quota badge needs no refresh here — the deduction call site already
     // pushed the new balance into the shared context when it was charged.
@@ -1171,13 +1072,6 @@ const BrainFeed = () => {
     setShowWarning(false);
   };
 
-  // 🧭 PHASE 4: while we haven't checked localStorage yet (or we're silently
-  // restoring a same-tab reload), render nothing — avoids a flash of the
-  // config form before either the resume modal or the restored feed shows.
-  if (isRestoringSilently) {
-    return null;
-  }
-
   // 🆕 The alert modal is rendered by every early-return branch below, not just
   // the main one — otherwise an error raised while `loading` was still true
   // would set customAlert, but the loading screen's early return meant the
@@ -1194,7 +1088,7 @@ const BrainFeed = () => {
     </div>
   ) : null;
 
-  if (loading) {
+  if (loading || isReopening) {
     return (
       <div style={{ ...formWrapper, boxSizing: 'border-box', ...(isMobile ? { minHeight: 'auto', height: '100%', width: '100%', padding: '20px', overflow: 'hidden' } : {}) }}>
         {watchedOrder ? (
@@ -1462,7 +1356,7 @@ const BrainFeed = () => {
                 <button onClick={handleReattemptSession} style={{ ...modalActionBtn, background: '#f1f5f9', color: '#0f172a', border: '1px solid #e2e8f0' }}>
                   Reattempt Session
                 </button>
-                <button onClick={() => { clearSavedBrainFeedSession(); handleForceClearFeed(); }} style={{ ...modalActionBtn, background: '#f1f5f9', color: '#0f172a', border: '1px solid #e2e8f0' }}>
+                <button onClick={handleForceClearFeed} style={{ ...modalActionBtn, background: '#f1f5f9', color: '#0f172a', border: '1px solid #e2e8f0' }}>
                   Exit Session
                 </button>
               </div>
@@ -1481,18 +1375,8 @@ const BrainFeed = () => {
                 <button onClick={() => setShowExitWarning(false)} style={{ ...modalActionBtn, flex: 1, background: '#f1f5f9', color: '#0f172a', border: '1px solid #e2e8f0' }}>
                   Resume Session
                 </button>
-                <button onClick={() => {
-                  saveSessionMetricsToProfile(undefined, undefined, false);
-                  handleForceClearFeed();
-                  // 🐛 FIX: deliberately leaving — clear the "same tab, just
-                  // reloaded" marker (so the *next* time BrainFeed opens in
-                  // this tab, it correctly asks via the modal instead of
-                  // silently resuming) while keeping the actual saved
-                  // session data intact for that modal to show.
-                  try { sessionStorage.removeItem(BRAINFEED_TAB_MARKER_KEY); } catch (e) { /* ignore */ }
-                  navigate('/dashboard');
-                }} style={{ ...modalActionBtn, flex: 1, background: '#ef4444' }}>
-                  Save and Exit
+                <button onClick={() => leaveSession(true)} disabled={isLeaving} style={{ ...modalActionBtn, flex: 1, background: '#ef4444' }}>
+                  {isLeaving ? 'Saving...' : 'Save and Exit'}
                 </button>
               </div>
             </div>
@@ -1508,30 +1392,28 @@ const BrainFeed = () => {
 
   return (
     <div style={{ ...formWrapper, boxSizing: 'border-box', ...(isMobile ? { minHeight: 'auto', height: '100%', width: '100%', padding: 0, alignItems: 'stretch' } : {}) }}>
-      {/* 🧭 PHASE 4: resume-session modal — shown once, only when a saved
-          live session actually exists. "Continue" restores it exactly
-          (same questions, same answers, same position, no new API call).
-          "Start Fresh" discards it permanently and shows the normal form. */}
+      {/* ▶️ An unfinished session: go on with it, or start a new one (its answers
+          stay under Past Sessions). */}
       {alertModal}
       {resumePrompt && (
         <div style={modalOverlayStyle}>
           <div style={modalContentCardStyle}>
             <h3 style={{ color: '#0f172a', fontWeight: '900', fontSize: '1.15rem', margin: '0 0 10px 0' }}>Resume your session?</h3>
             <p style={{ color: '#64748b', fontSize: '0.88rem', lineHeight: '1.6', fontWeight: '500', margin: '0 0 14px 0' }}>
-              You have an unfinished session — <strong>{resumePrompt.exam}</strong> · {resumePrompt.subjectSection} · {resumePrompt.subject}.
+              You have an unfinished session — <strong>{[resumePrompt.exam, resumePrompt.subjectSection, resumePrompt.subject].filter(Boolean).join(' · ')}</strong>.
             </p>
             <p style={{ color: '#64748b', fontSize: '0.88rem', lineHeight: '1.6', fontWeight: '500', margin: '0 0 20px 0' }}>
-              You were on question <strong>{(resumePrompt.currentIdx || 0) + 1}</strong> of <strong>{resumePrompt.questions.length}</strong> — {Object.keys(resumePrompt.selectedAnswers || {}).length} answered so far.
+              <strong>{resumePrompt.answered}</strong> of <strong>{resumePrompt.total}</strong> questions answered so far.
             </p>
             {pendingOrder && (
               <p style={{ color: '#64748b', fontSize: '0.82rem', lineHeight: '1.5', fontWeight: '500', margin: '-8px 0 18px 0' }}>
                 Start Fresh opens your new session. If you continue this one, the new session waits under Past Sessions.
               </p>
             )}
-            <button onClick={handleResumeSession} style={{ ...modalActionBtn, background: ACCENT, marginBottom: '10px' }}>
-              Continue Session
+            <button onClick={handleResumeSession} disabled={Boolean(openingSessionId)} style={{ ...modalActionBtn, background: ACCENT, marginBottom: '10px' }}>
+              {openingSessionId ? 'Opening...' : 'Continue Session'}
             </button>
-            <button onClick={handleDiscardSession} style={{ ...modalActionBtn, background: '#fff', color: '#ef4444', border: '1px solid #fee2e2' }}>
+            <button onClick={handleDiscardSession} disabled={Boolean(openingSessionId)} style={{ ...modalActionBtn, background: '#fff', color: '#ef4444', border: '1px solid #fee2e2' }}>
               Start Fresh
             </button>
           </div>
@@ -1605,7 +1487,7 @@ const BrainFeed = () => {
                 <ChecklistItem>Focuses on your weak areas</ChecklistItem>
                 <ChecklistItem>Instant feedback after each answer</ChecklistItem>
               </ul>
-              <button className="ai-card-btn" style={emeraldActionBtnStyle}>Start Practice</button>
+              <button className="ai-card-btn" style={emeraldActionBtnStyle}>{wantsForm ? 'One moment...' : 'Start Practice'}</button>
             </div>
 
             <div className="ai-mock-card" style={fullMockCardStyleBF} onClick={handleOpenHistory}>

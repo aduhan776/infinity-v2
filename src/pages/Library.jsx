@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
-import { removeLocalDraft } from '../utils/localDb';
+import { clearAutosave } from '../utils/autosave';
+import { useUserData } from '../context/UserDataContext';
 import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
 import { isFigure } from '../utils/figures';
 import LatexText from '../components/LatexText'; 
@@ -22,6 +23,7 @@ const getQuestionFontSize = (text) => {
 };
 
 const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
+  const { userId } = useUserData();
   const [activeSubTab, setActiveSubTab] = useState('tests'); 
   const [testFilter, setTestFilter] = useState('attempted'); 
   const [selectedItem, setSelectedItem] = useState(null); 
@@ -264,7 +266,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           });
           const resData = await res.json();
           if (!resData.success) throw new Error(resData.error || "Delete failed");
-          await removeLocalDraft(id);
+          clearAutosave(userId, id);
           setSavedTests(savedTests.filter(item => item.id !== id));
           if (selectedItem && selectedItem.id === id) setSelectedItem(null);
           alert("The paused test was deleted.");

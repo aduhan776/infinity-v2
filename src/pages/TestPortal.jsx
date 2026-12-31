@@ -6,7 +6,8 @@ import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
 import { hasOnlyFigures, preloadFigures } from '../utils/figures';
 import LatexText from '../components/LatexText';
 import { QRCodeCanvas } from 'qrcode.react';
-import { saveToLocalStore, deleteFromLocalStore, getFromLocalStore, removeLocalDraft } from '../utils/localDb';
+import { useUserData } from '../context/UserDataContext';
+import { clearAutosave, hasAnswers, pickSavedRun, readAutosave, writeAutosave } from '../utils/autosave';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 import { ReportButton, ReportDialog } from '../components/ReportQuestion';
 import useQuestionReports from '../hooks/useQuestionReports';
@@ -26,40 +27,6 @@ const useIsMobile = (breakpoint = 768) => {
   return isMobile;
 };
 
-// 🧭 STEP C: LOCAL-ONLY AUTOSAVE (crash/reload recovery)
-// Separate from "Save for Later" — this is invisible plumbing, not a
-// user-facing draft. Own storage key per test, self-clears on clean submit
-// or deliberate Save-for-Later/exit, never appears in Library.
-const AUTOSAVE_KEY_PREFIX = 'infinity_autosave_';
-
-const readAutosave = (testId) => {
-  try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY_PREFIX + testId);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    console.error("Failed to parse autosave snapshot:", e);
-    return null;
-  }
-};
-
-const writeAutosave = (testId, snapshot) => {
-  try {
-    localStorage.setItem(AUTOSAVE_KEY_PREFIX + testId, JSON.stringify(snapshot));
-  } catch (e) {
-    // Text-only payload, should essentially never hit quota — fail silently,
-    // autosave is a convenience layer, not a critical path.
-    console.error("Autosave write failed:", e);
-  }
-};
-
-const clearAutosave = (testId) => {
-  try {
-    localStorage.removeItem(AUTOSAVE_KEY_PREFIX + testId);
-  } catch (e) {
-    console.error("Failed to clear autosave snapshot:", e);
-  }
-};
-
 // True only when a test object actually carries its questions (a flat
 // questions_list or sections with questions). Some callers (Library's
 // "Reattempt Test", the AI folder on Dashboard, shared-test invites) only
@@ -75,31 +42,19 @@ const hasPlayableQuestions = (d) => {
 };
 
 const TestPortal = ({ testData, onExit }) => {
-  // 🧭 STEP B: FETCH-BY-ID RESOLUTION
-  // Normal in-app flow: testData arrives as a prop (from App.jsx's
-  // currentTestData), nothing changes for that path.
-  // Reload / direct URL hit: testData prop is null (App.jsx lost its
-  // in-memory state on remount), but the URL still has :testId — so we
-  // resolve it ourselves from the same sources the rest of the app already
-  // uses (IndexedDB for AI Labs tests, /api/tests/load for Test Series /
-  // mock_tests). Only runs when testData wasn't already provided.
+  // --- 📄 THE PAPER AND THE PAUSED RUN ---
+  // testData comes from the page that started the test. After a reload, and
+  // from places that only know the id, the paper is loaded by its id. In every
+  // case the server is asked first for a paused run of this test: paused tests
+  // live only there, so the same run goes on whatever device it was paused on.
   const { testId: urlTestId } = useParams();
-  const propHasQuestions = hasPlayableQuestions(testData);
-  const [resolvedTestData, setResolvedTestData] = useState(propHasQuestions ? testData : null);
+  const { userId } = useUserData();
+  const [resolvedTestData, setResolvedTestData] = useState(null);
   const [resolveError, setResolveError] = useState(null);
-  const [isResolving, setIsResolving] = useState(!propHasQuestions);
+  const [isResolving, setIsResolving] = useState(true);
 
   useEffect(() => {
-    // If App.jsx already handed us the full test (normal navigation), just use it.
-    // A prop without questions (summary/attempt row) falls through and is
-    // resolved by id below, exactly like a reload / direct URL.
-    if (propHasQuestions) {
-      setResolvedTestData(testData);
-      setIsResolving(false);
-      setResolveError(null);
-      return;
-    }
-    // No prop data — this is a reload/direct-URL case. Resolve from urlTestId.
+    if (!userId) return; // known a moment after a reload
     if (!urlTestId) {
       setIsResolving(false);
       setResolveError("No test specified.");
@@ -112,49 +67,7 @@ const TestPortal = ({ testData, onExit }) => {
 
     (async () => {
       try {
-        // 🧭 DRAFT-FIRST RESOLUTION — before treating urlTestId as a fresh
-        // test to load, check whether a paused draft exists for it. Same
-        // device (IndexedDB has it, from this test's own 800ms/12s local
-        // autosave) resolves instantly, no network needed. A different
-        // device (or IndexedDB cleared) falls back to Supabase, which the
-        // 60s background sync / immediate Pause-sync keep current. Only
-        // once neither has a draft do we fall through to loading a FRESH
-        // test below (AI Labs blueprint or mock_tests/Test Series row).
-        const localDraft = await getFromLocalStore("test_sessions", urlTestId).catch(() => null);
-        if (cancelled) return;
-        if (localDraft && localDraft.status === 'draft' && !hasPlayableQuestions(localDraft)) {
-          // A draft saved from an empty paper (the old reattempt bug) can't be
-          // resumed — drop it so it stops shadowing the real test.
-          await deleteFromLocalStore("test_sessions", urlTestId).catch(() => {});
-        } else if (localDraft && localDraft.status === 'draft') {
-          setResolvedTestData({
-            id: localDraft.test_id,
-            title: localDraft.title,
-            status: 'draft',
-            time: localDraft.time,
-            questions: localDraft.questions,
-            questions_list: localDraft.questions_list,
-            sections: localDraft.sections,
-            hasSectionalTiming: localDraft.hasSectionalTiming || false,
-            mode: localDraft.mode,
-            // Resume-specific fields — picked up by the existing
-            // hasRestoredRef effect below via its `data.status === 'draft'`
-            // branch, the same path Library's "Resume Session" already uses.
-            answers: localDraft.answers || {},
-            uploads: localDraft.uploads || {},
-            timeTracker: localDraft.time_tracker || {},
-            lastIndex: localDraft.lastIndex || 0,
-            currentSectionIdx: localDraft.currentSectionIdx || 0,
-            markedForReview: localDraft.markedForReview || [],
-            rawSeconds: localDraft.raw_seconds,
-            sectionTimeLeft: localDraft.sectionTimeLeft,
-            attemptId: localDraft.attemptId
-          });
-          setIsResolving(false);
-          return;
-        }
-
-        try {
+        if (!isPreviewTest(urlTestId)) try {
           const draftRes = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/drafts/by-test/${encodeURIComponent(urlTestId)}`, {
             method: 'GET'
           });
@@ -186,11 +99,19 @@ const TestPortal = ({ testData, onExit }) => {
             setIsResolving(false);
             return;
           }
+          if (!draftJson.success && draftRes.status !== 404) throw new Error(draftJson.error);
           // 404 / no draft found — fall through to loading a fresh test below.
         } catch (draftErr) {
-          // Network hiccup checking for a cloud draft — don't block the
-          // student from at least getting a fresh copy of the test below.
-          console.warn("Cloud draft check failed (non-blocking):", draftErr);
+          // Network hiccup: a paused run must not be overwritten by a new one
+          // without the student knowing, so say it instead of starting fresh.
+          console.warn("Could not check for a paused run:", draftErr);
+          if (!cancelled) setResolveError("Network error — could not load the test. Please check your connection.");
+          return;
+        }
+
+        if (hasPlayableQuestions(testData)) {
+          if (!cancelled) setResolvedTestData(testData);
+          return;
         }
 
         // 🧭 AI Labs tests ("AI-FULL-..." / "AI-TOPIC-...") now live only in
@@ -233,7 +154,7 @@ const TestPortal = ({ testData, onExit }) => {
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlTestId, testData]);
+  }, [urlTestId, testData, userId]);
 
   // --- 1. DATA PARSING & FALLBACKS ---
   const data = resolvedTestData || { title: "Standard Mock Test", time: 180, questions: 100, id: 'test_' + Date.now() };
@@ -316,7 +237,8 @@ const TestPortal = ({ testData, onExit }) => {
   // True once the real test is loaded (never for the placeholder data used while resolving).
   const draftSaveReadyRef = useRef(false);
   // Latest draft writers, so the unmount cleanup (which only re-runs on data.id) never uses stale closures.
-  const latestDraftWritersRef = useRef({ writeLibraryVisibleDraft: null, syncDraftToCloud: null });
+  const latestDraftWritersRef = useRef({ flushAutosave: null, syncDraftToCloud: null });
+  const syncedRef = useRef(false); // the server has a copy of this run
 
   // 🧭 BROWSER BACK-BUTTON → PAUSE MODAL (safe version)
   // Requirement: pressing the browser's own back button mid-test must
@@ -384,13 +306,10 @@ const TestPortal = ({ testData, onExit }) => {
   }, [answers, uploads, globalTimeLeft, sectionTimeLeft, currentSectionIdx, timeTracker, questions, isSubmitting]);
 
   // --- 3. PERSISTENCE RESUME SNAPSHOTS ---
-  // 🧭 REQUIREMENT: autosave should ONLY ever resume a genuine reload — not
-  // a fresh open of the same test (e.g. leaving without submitting/saving,
-  // then starting the same test again from Test Series should start clean,
-  // not silently continue the old attempt). Same technique as BrainFeed:
-  // sessionStorage is unique per browser tab and survives a same-tab
-  // reload, but disappears when the tab actually closes/navigates fresh —
-  // so its presence is what tells "reload" apart from "fresh open."
+  // Goes on with the paused run from the server, or with the copy on this device
+  // when that one is further ahead (see pickSavedRun). The marker in
+  // sessionStorage survives a reload but not a closed tab: it tells a reload
+  // in the middle of the test from a fresh start.
   const TEST_TAB_MARKER_KEY = 'infinity_testportal_active_tab_' ;
   const hasRestoredRef = useRef(false);
   useEffect(() => {
@@ -398,49 +317,20 @@ const TestPortal = ({ testData, onExit }) => {
     hasRestoredRef.current = true;
     try {
       const isSameTabReload = sessionStorage.getItem(TEST_TAB_MARKER_KEY + data.id) === '1';
-
-      // 🧭 STEP C: autosave (silent, per-reload recovery) takes priority —
-      // it's the most recent snapshot of exactly where the student was,
-      // written automatically without them having to do anything. Only
-      // trusted on a genuine same-tab reload — see note above.
-      const autosaved = isSameTabReload ? readAutosave(data.id) : null;
-      if (autosaved) {
-        attemptIdRef.current = autosaved.attemptId || newAttemptId(data.id);
-        setAnswers(autosaved.answers || {});
-        setUploads(autosaved.uploads || {});
-        setGlobalTimeLeft(autosaved.rawSeconds !== undefined && autosaved.rawSeconds !== null ? autosaved.rawSeconds : globalTimeLeft);
-        setSectionTimeLeft(autosaved.sectionTimeLeft ?? firstSectionSeconds());
-        setCurrentSectionIdx(autosaved.currentSectionIdx || 0);
-        setCurrentQ(autosaved.lastIndex || 0);
-        setTimeTracker(autosaved.timeTracker || {});
-        setMarkedForReview(autosaved.markedForReview || []);
-        return;
-      }
-
-      // Not a reload (or no autosave existed) — any leftover autosave from a
-      // previous, abandoned attempt at this same test is now stale. Clear it
-      // so it can never accidentally resurface on some later reload.
-      clearAutosave(data.id);
-
-      const savedDrafts = JSON.parse(localStorage.getItem('infinity_saved_for_later')) || [];
-      const currentDraft = savedDrafts.find(d => d.id === data.id);
-      // Fallback: if this device's localStorage doesn't have a matching cached
-      // draft (e.g. it was auto-cleaned, evicted by the browser, or the
-      // original save hit a storage quota limit), fall back to whatever was
-      // passed in directly via testData — this is what Library's "Resume
-      // Session" button now provides straight from IndexedDB.
-      const sourceDraft = currentDraft || (data.status === 'draft' ? data : null);
-      attemptIdRef.current = sourceDraft?.attemptId || newAttemptId(data.id);
-      if (sourceDraft) {
-        setAnswers(sourceDraft.answers || {});
-        setUploads(sourceDraft.uploads || {});
-        setGlobalTimeLeft(sourceDraft.rawSeconds !== undefined && sourceDraft.rawSeconds !== null ? sourceDraft.rawSeconds : globalTimeLeft);
-        setSectionTimeLeft(sourceDraft.sectionTimeLeft ?? firstSectionSeconds());
-        setCurrentSectionIdx(sourceDraft.currentSectionIdx || 0);
-        setCurrentQ(sourceDraft.lastIndex || 0);
-        setTimeTracker(sourceDraft.timeTracker || {});
-        setMarkedForReview(sourceDraft.markedForReview || []);
+      const run = pickSavedRun(readAutosave(userId, data.id), data.status === 'draft' ? data : null, isSameTabReload);
+      syncedRef.current = data.status === 'draft';
+      attemptIdRef.current = run?.attemptId || newAttemptId(data.id);
+      if (run) {
+        setAnswers(run.answers || {});
+        setUploads(run.uploads || {});
+        setGlobalTimeLeft(run.rawSeconds ?? globalTimeLeft);
+        setSectionTimeLeft(run.sectionTimeLeft ?? firstSectionSeconds());
+        setCurrentSectionIdx(run.currentSectionIdx || 0);
+        setCurrentQ(run.lastIndex || 0);
+        setTimeTracker(run.timeTracker || {});
+        setMarkedForReview(run.markedForReview || []);
       } else {
+        clearAutosave(userId, data.id); // an old copy that is not used must not come back later
         // 🐛 FIX: no autosave, no draft — a genuinely fresh start. Both clocks
         // were initialized off the fallback placeholder data on first render
         // (before fetch-by-id resolved), so they need to be corrected to the
@@ -449,7 +339,7 @@ const TestPortal = ({ testData, onExit }) => {
         setSectionTimeLeft(firstSectionSeconds());
       }
     } catch (e) {
-      console.error("Failed to parse local draft backup:", e);
+      console.error("Could not restore the saved test:", e);
     }
   }, [isResolving, data.id]);
 
@@ -463,22 +353,6 @@ const TestPortal = ({ testData, onExit }) => {
     sessionStorage.setItem(TEST_TAB_MARKER_KEY + data.id, '1');
   }, [isResolving, data.id]);
 
-  // 🧭 REQUIREMENT: if the student leaves this screen any way OTHER than a
-  // real submit or explicit Save-for-Later (browser back navigating all the
-  // way away, closing the tab, etc.), nothing should be left resumable —
-  // the marker AND the autosave both need to disappear so a later fresh
-  // open of the same test starts clean, not mid-way through the old
-  // attempt. Both intentional exits (handleFinalSubmit, handleSaveForLater)
-  // already clear the autosave themselves before calling onExit — this
-  // cleanup only fires on unmount, and only removes the *tab marker*, not
-  // the autosave content itself. That ordering matters: if a genuine exit
-  // already cleared the autosave, there's nothing left to accidentally
-  // resurrect; if the student instead just navigated away without
-  // submitting/saving, the marker disappearing means a future fresh open
-  // won't trust whatever (now-stale) autosave might still be sitting there
-  // — the same-tab-reload check above only trusts the marker, not the
-  // autosave's mere presence, so removing the marker is sufficient and the
-  // autosave content is left to be naturally overwritten or ignored later.
   // 🐛 IMPORTANT DISTINCTION: React's unmount cleanup fires for BOTH a real
   // browser reload AND an in-app navigation away — there's no way to tell
   // them apart from the cleanup function alone, because a real reload
@@ -497,7 +371,7 @@ const TestPortal = ({ testData, onExit }) => {
 
   useEffect(() => {
     return () => {
-      if (isRealPageUnloadRef.current) return; // genuine reload/close — keep marker + autosave + background draft intact (tab-close should leave a resumable Library draft, by design)
+      if (isRealPageUnloadRef.current) return; // genuine reload/close — keep marker + autosave
       try { sessionStorage.removeItem(TEST_TAB_MARKER_KEY + data.id); } catch (e) { /* ignore */ }
       // 🧭 REQUIREMENT: any non-submit exit with at least one answer leaves a
       // resumable paused draft. Only a real submit removes it (handleFinalSubmit
@@ -511,15 +385,14 @@ const TestPortal = ({ testData, onExit }) => {
       // this skips entirely. A genuine tab/window close is handled by the
       // beforeunload early return above, which preserves everything as-is.
       if (!intentionalExitRef.current) {
-        clearAutosave(data.id);
-        // Leaving without submitting keeps progress resumable: if the student answered anything,
-        // write a final draft (IndexedDB + cloud). Never delete here. In-app navigation does not
-        // cancel these requests. Nothing answered = nothing saved (no empty drafts).
-        const hasProgress = Object.values(stateRef.current.answers || {}).some(v => v !== undefined && v !== null && v !== '');
-        if (draftSaveReadyRef.current && hasProgress) {
-          const { writeLibraryVisibleDraft: writeLocal, syncDraftToCloud: writeCloud } = latestDraftWritersRef.current;
-          if (writeLocal) writeLocal();
-          if (writeCloud) writeCloud();
+        // Leaving without submitting: the server gets the last state, and the
+        // copy on this device goes once it is there. Nothing answered = nothing saved.
+        const { flushAutosave: flush, syncDraftToCloud: sync } = latestDraftWritersRef.current;
+        if (draftSaveReadyRef.current && hasAnswers(stateRef.current.answers) && sync) {
+          flush();
+          sync().then(saved => { if (saved) clearAutosave(userId, data.id); });
+        } else {
+          clearAutosave(userId, data.id);
         }
       }
     };
@@ -545,73 +418,19 @@ const TestPortal = ({ testData, onExit }) => {
       rawSeconds: snapshot.globalTimeLeft,
       sectionTimeLeft: snapshot.sectionTimeLeft,
       attemptId: attemptIdRef.current,
+      synced: syncedRef.current,
     };
   }, [data.id, currentQ, markedForReview]);
 
-  // 🧭 REQUIREMENT: if the student closes the tab/window mid-test, it should
-  // show up as a paused draft in Library — same as pressing "Save for
-  // Later" manually. Library reads drafts from IndexedDB (test_sessions,
-  // status: 'draft'), and that write is async — beforeunload can't reliably
-  // wait for async work to finish before the tab actually closes. So instead
-  // of trying to catch the close event itself, we keep an IndexedDB draft
-  // record continuously up to date throughout the test (same cadence as the
-  // existing autosave). By the time a tab-close happens, the draft sitting
-  // in IndexedDB is already current — nothing needs to race the unload.
-  // A real submit is the ONLY thing that removes this record (see
-  // handleFinalSubmit); every other way of leaving — tab close, browser Back,
-  // switching routes in-app — deliberately leaves it behind as a resumable
-  // paused draft, as long as at least one question was answered.
-  const writeLibraryVisibleDraft = useCallback(async () => {
-    if (stateRef.current.isSubmitting) return;
+  // ☁️ The paused copy on the server ("Paused tests" in the Library). Saved every
+  // 60 seconds, when the app goes to the background, and when the student pauses
+  // or leaves. Returns false when it did not work.
+  // evenIfEmpty: "Save for later" also keeps a test without any answer.
+  const syncDraftToCloud = useCallback(async (evenIfEmpty = false) => {
     const snapshot = stateRef.current;
-    try {
-      await saveToLocalStore("test_sessions", {
-        id: data.id,
-        test_id: data.id,
-        title: data.title,
-        status: 'draft',
-        lastIndex: currentQ,
-        currentSectionIdx: snapshot.currentSectionIdx,
-        answers: snapshot.answers,
-        timeTracker: snapshot.timeTracker,
-        time_tracker: snapshot.timeTracker,
-        markedForReview: markedForReview,
-        score: 'Drafted',
-        accuracy: 0,
-        time_left: Math.floor(snapshot.globalTimeLeft / 60),
-        raw_seconds: snapshot.globalTimeLeft,
-        sectionTimeLeft: snapshot.sectionTimeLeft,
-        date: new Date().toLocaleDateString(),
-        created_at: new Date().getTime(),
-        time: data.time || 180,
-        questions: data.questions,
-        questions_list: data.questions_list,
-        sections: data.sections,
-        hasSectionalTiming: data.hasSectionalTiming,
-        mode: data.mode,
-        attemptId: attemptIdRef.current
-      });
-    } catch (e) {
-      console.error("Background draft write failed:", e);
-    }
-  }, [data, currentQ, markedForReview]);
-
-  // 🧭 CLOUD DRAFT SYNC — separate cadence from the IndexedDB draft above on
-  // purpose. IndexedDB stays on the fast 800ms/12s cadence (same-device
-  // crash/reload recovery, effectively free — it's local disk). This one
-  // pushes the same draft to Supabase (test_sessions, status:'draft') every
-  // 60s in the background, so a silent tab-close (no explicit Pause) still
-  // leaves a resumable draft reachable from a different device — at most 60s
-  // stale, which is an acceptable trade-off against writing to the network
-  // on every keystroke. A student's own manual Pause/Save-for-Later still
-  // syncs immediately (see handleSaveForLater) rather than waiting on this
-  // timer, since that's a deliberate exit, not a background safety net.
-  // Best-effort and silent on failure: the IndexedDB copy is still there for
-  // same-device resume even if this call fails (offline, server hiccup).
-  const syncDraftToCloud = useCallback(async () => {
-    if (stateRef.current.isSubmitting) return;
-    const snapshot = stateRef.current;
-    try {
+    if (snapshot.isSubmitting || !attemptIdRef.current || isPreviewTest(data.id)) return false;
+    if (!evenIfEmpty && !hasAnswers(snapshot.answers)) return false;
+    const send = async () => {
       const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/save-draft`, {
         method: 'POST',
         body: JSON.stringify({
@@ -634,30 +453,39 @@ const TestPortal = ({ testData, onExit }) => {
           hasSectionalTiming: data.hasSectionalTiming
         })
       });
-      // Resumed from an old draft whose test was submitted meanwhile (another
-      // device): this is a new run, so it needs its own id.
-      const saved = await res.json();
-      if (saved.skipped && !stateRef.current.isSubmitting) attemptIdRef.current = newAttemptId(data.id);
+      return res.json();
+    };
+    try {
+      let saved = await send();
+      if (saved.skipped && !stateRef.current.isSubmitting) {
+        // Resumed from an old draft whose test was submitted meanwhile (another
+        // device): this is a new run, so it needs its own id.
+        attemptIdRef.current = newAttemptId(data.id);
+        saved = await send();
+      }
+      if (!saved.success) throw new Error(saved.error);
+      syncedRef.current = true;
+      return true;
     } catch (e) {
-      console.warn("Cloud draft sync failed (non-blocking, IndexedDB copy still current):", e);
+      console.warn("The paused copy could not be saved on the server (tried again later):", e);
+      return false;
     }
   }, [data, currentQ, markedForReview]);
 
   const flushAutosave = useCallback(() => {
     if (stateRef.current.isSubmitting) return; // don't resurrect a test that's mid-submit
-    writeAutosave(data.id, buildAutosaveSnapshot());
-    writeLibraryVisibleDraft();
-  }, [data.id, buildAutosaveSnapshot, writeLibraryVisibleDraft]);
+    if (!draftSaveReadyRef.current || !attemptIdRef.current) return; // the paper is not there yet
+    writeAutosave(userId, data.id, buildAutosaveSnapshot());
+  }, [userId, data.id, buildAutosaveSnapshot]);
 
   useEffect(() => { draftSaveReadyRef.current = !isResolving && !resolveError; }, [isResolving, resolveError]);
-  useEffect(() => { latestDraftWritersRef.current = { writeLibraryVisibleDraft, syncDraftToCloud }; }, [writeLibraryVisibleDraft, syncDraftToCloud]);
+  useEffect(() => { latestDraftWritersRef.current = { flushAutosave, syncDraftToCloud }; }, [flushAutosave, syncDraftToCloud]);
 
   // Pause modal open (in-app Pause button or Back #1): push the draft now, while the student
   // is reading the modal, so it already exists whichever way they leave.
   useEffect(() => {
     if (!isPaused || !draftSaveReadyRef.current) return;
-    const hasProgress = Object.values(stateRef.current.answers || {}).some(v => v !== undefined && v !== null && v !== '');
-    if (!hasProgress) return;
+    if (!hasAnswers(stateRef.current.answers)) return;
     flushAutosave();
     syncDraftToCloud();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -678,23 +506,21 @@ const TestPortal = ({ testData, onExit }) => {
     return () => clearInterval(interval);
   }, [flushAutosave]);
 
-  // Cloud draft sync — its own slower 60s interval, decoupled from the
-  // IndexedDB cadence above (see syncDraftToCloud for why).
   useEffect(() => {
-    const cloudInterval = setInterval(syncDraftToCloud, 60000);
+    const cloudInterval = setInterval(() => syncDraftToCloud(), 60000);
     return () => clearInterval(cloudInterval);
   }, [syncDraftToCloud]);
 
   // Last-chance flush if the tab is hidden/closed or the app is backgrounded.
   useEffect(() => {
-    const handleVisibility = () => { if (document.visibilityState === 'hidden') flushAutosave(); };
+    const handleVisibility = () => { if (document.visibilityState === 'hidden') { flushAutosave(); syncDraftToCloud(); } };
     window.addEventListener('beforeunload', flushAutosave);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('beforeunload', flushAutosave);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [flushAutosave]);
+  }, [flushAutosave, syncDraftToCloud]);
 
   useEffect(() => {
     if (questions[currentQ]) {
@@ -719,87 +545,21 @@ const TestPortal = ({ testData, onExit }) => {
     return (ans !== undefined && ans !== null && ans !== "") || (up && up.length > 0);
   };
 
+  // Photos are not part of a paused test (the window says so).
+  const [isSavingForLater, setIsSavingForLater] = useState(false);
   const handleSaveForLater = async () => {
-    const snapshot = stateRef.current;
-    const nowTimestamp = new Date().getTime();
-    const draftData = {
-      id: data.id,
-      title: data.title,
-      status: 'draft',
-      lastIndex: currentQ,
-      currentSectionIdx: snapshot.currentSectionIdx,
-      answers: snapshot.answers,
-      // 📎 Uploaded photos are deliberately NOT saved into paused drafts —
-      // they're the one heavy thing here, and text answers are what actually
-      // matter for resuming. If a subjective upload was pending, the user
-      // just re-uploads it on resume (they'll still have the same paper).
-      timeTracker: snapshot.timeTracker,
-      markedForReview: markedForReview,
-      timeLeft: Math.floor(snapshot.globalTimeLeft / 60),
-      rawSeconds: snapshot.globalTimeLeft,
-      sectionTimeLeft: snapshot.sectionTimeLeft,
-      date: new Date().toLocaleDateString(),
-      created_at: nowTimestamp, // 🕒 raw timestamp used for 7-day auto-cleanup
-      time: data.time || 180,
-      questions: data.questions,
-      questions_list: data.questions_list,
-      sections: data.sections,
-      hasSectionalTiming: data.hasSectionalTiming,
-      mode: data.mode,
-      attemptId: attemptIdRef.current
-    };
-
-    let localStorageSaveFailed = false;
-
-    // Text-only now, so this is tiny and essentially never hits a quota —
-    // kept as its own try/catch anyway so it can never block the IndexedDB save.
-    try {
-      const savedDrafts = JSON.parse(localStorage.getItem('infinity_saved_for_later')) || [];
-      const index = savedDrafts.findIndex(d => d.id === draftData.id);
-      if (index !== -1) {
-        savedDrafts[index] = draftData;
-      } else {
-        savedDrafts.unshift(draftData);
-      }
-      localStorage.setItem('infinity_saved_for_later', JSON.stringify(savedDrafts));
-    } catch (lsErr) {
-      console.error("Local resume-cache save failed:", lsErr);
-      localStorageSaveFailed = true;
+    setIsSavingForLater(true);
+    const saved = isPreviewTest(data.id) || await syncDraftToCloud(true);
+    setIsSavingForLater(false);
+    if (!saved) {
+      flushAutosave();
+      alert("Your test could not be saved. Please check your internet connection and try again.\n\nYour answers are safe on this page.");
+      return;
     }
-
-    try {
-      await saveToLocalStore("test_sessions", {
-        ...draftData,
-        test_id: data.id,
-        score: 'Drafted',
-        accuracy: 0,
-        time_left: draftData.timeLeft,
-        raw_seconds: draftData.rawSeconds,
-        time_tracker: snapshot.timeTracker
-      });
-
-      // 🧭 Immediate cloud sync — a deliberate Pause/Save-for-Later shouldn't
-      // wait on the 60s background timer (syncDraftToCloud) to make this
-      // draft reachable from another device. Best-effort: if it fails, the
-      // IndexedDB copy just written above still makes it resumable on this
-      // device, and the next background tick would have retried anyway had
-      // the student not been exiting.
-      syncDraftToCloud();
-
-      if (localStorageSaveFailed) {
-        alert("Your test is saved. You can continue it from your Library.");
-      } else {
-        alert("Your test is saved. You can continue it from your Library.");
-      }
-      // 🧭 STEP C: deliberate Save-for-Later now covers this test's saved
-      // state — the silent autosave copy is no longer needed.
-      intentionalExitRef.current = true;
-      clearAutosave(data.id);
-      onExit(null);
-    } catch (err) {
-      console.error("Draft save failed entirely:", err);
-      alert("Could not save your progress. Please try again before exiting.");
-    }
+    alert("Your test is saved. You can continue it from your Library.");
+    intentionalExitRef.current = true;
+    clearAutosave(userId, data.id);
+    onExit(null);
   };
 
   const submitBecauseTimeIsUp = () => {
@@ -891,12 +651,11 @@ const TestPortal = ({ testData, onExit }) => {
       return;
     }
 
-    // Saved. The server has removed the paused copy of this test; now the copies on this device.
+    // Saved. The server has removed the paused copy of this test; now the copy on this device.
     intentionalExitRef.current = true;
-    clearAutosave(data.id);
-    removeLocalDraft(data.id);
+    clearAutosave(userId, data.id);
     onExit(report); // leaves this page, so the overlay stays until then
-  }, [data, onExit]);
+  }, [data, onExit, userId]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1676,7 +1435,7 @@ const TestPortal = ({ testData, onExit }) => {
               <p style={styles.pauseWarningLine}>🕒 Paused tests are automatically deleted after 7 days if not resumed.</p>
             </div>
             <div style={{display:'flex', flexDirection:'column', gap:'12px'}}>
-              <button onClick={handleSaveForLater} style={styles.priBtn}>Save for later</button>
+              <button onClick={handleSaveForLater} disabled={isSavingForLater} style={styles.priBtn}>{isSavingForLater ? 'Saving...' : 'Save for later'}</button>
               <button onClick={() => setIsPaused(false)} style={styles.secBtnSmall}>Continue test</button>
             </div>
           </div>
