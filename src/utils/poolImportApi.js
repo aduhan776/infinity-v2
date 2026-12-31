@@ -27,7 +27,7 @@ export async function readJson(res) {
 const post = async (path, payload) => readJson(await authFetch(`${API}${path}`, { method: 'POST', body: JSON.stringify(payload) }));
 
 const toPayload = (it) => ({
-  question: it.q.question, options: it.q.options, correctOptionIndex: it.q.correctOptionIndex,
+  question: it.q.question, image: it.q.image, options: it.q.options, correctOptionIndex: it.q.correctOptionIndex,
   explanation: it.q.explanation, tags: it.q.tags, ref: it.uid, decisions: it.decisions
 });
 

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
+import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
+import { hasOnlyFigures, preloadFigures } from '../utils/figures';
 import LatexText from '../components/LatexText';
 import { QRCodeCanvas } from 'qrcode.react';
 import { saveToLocalStore, deleteFromLocalStore, getFromLocalStore, removeLocalDraft } from '../utils/localDb';
@@ -699,6 +701,9 @@ const TestPortal = ({ testData, onExit }) => {
       setCurrentSectionIdx(questions[currentQ].sectionIndex);
     }
   }, [currentQ, questions]);
+
+  // The next question's pictures are ready before the student gets there.
+  useEffect(() => { preloadFigures(questions[currentQ + 1]); }, [currentQ, questions]);
 
 
   const formatTime = (seconds) => {
@@ -1438,12 +1443,13 @@ const TestPortal = ({ testData, onExit }) => {
             {questions[currentQ] ? (
               <div style={{...styles.qInnerFrame, ...(isMobile ? styles.qInnerFrameMobile : {})}}>
                 <p style={{...styles.qText, ...(isMobile ? styles.qTextMobile : {})}}><LatexText text={questions[currentQ].question} compactSpacing /></p>
+                <QuestionFigure image={questions[currentQ].image} style={{ margin: isMobile ? '-8px 0 20px' : '-14px 0 28px' }} />
                 {questions[currentQ].type === 'Objective' ? (
-                  <div style={styles.optionsGrid}>
+                  <div style={{ ...styles.optionsGrid, ...(hasOnlyFigures(questions[currentQ].options) ? { gridTemplateColumns: '1fr 1fr' } : {}) }}>
                     {(questions[currentQ].options || []).map((opt, idx) => (
                       <div key={idx} style={{...styles.optCard, ...(isMobile ? styles.optCardMobile : {}), border: answers[currentQ] === idx ? '2px solid #6366f1' : '1px solid #e2e8f0', background: answers[currentQ] === idx ? '#f5f7ff' : '#fff'} } onClick={() => handleOptionSelect(idx)}>
                         <span style={{...styles.optLabel, background: answers[currentQ] === idx ? '#6366f1' : '#f1f5f9', color: answers[currentQ] === idx ? '#fff' : '#1e293b'}}>{String.fromCharCode(65 + idx)}</span>
-                        <LatexText text={opt} compactSpacing />
+                        <OptionContent value={opt} label={String.fromCharCode(65 + idx)} compactSpacing />
                       </div>
                     ))}
                   </div>
@@ -1771,7 +1777,7 @@ const styles = {
   qText: { fontSize:'1.4rem', lineHeight:'1.6', color:'#1e293b', marginBottom:'35px', fontWeight:'500' }, 
   optionsGrid: { display:'grid', gap:'12px' }, 
   optCard: { padding:'18px', borderRadius:'12px', cursor:'pointer', display:'flex', alignItems:'center', gap:'15px', transition:'0.2s' }, 
-  optLabel: { width:'32px', height:'32px', borderRadius:'50%', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'800', fontSize:'0.85rem' }, 
+  optLabel: { flexShrink:0, width:'32px', height:'32px', borderRadius:'50%', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'800', fontSize:'0.85rem' }, 
   subjectiveFrame: { background:'#f8fafc', padding:'25px', borderRadius:'15px', border:'1px solid #e2e8f0', display:'flex', flexDirection:'column', gap:'20px' }, 
   uploadSectionTop: { paddingBottom:'20px', borderBottom:'1px solid #e2e8f0' }, 
   textArea: { width:'100%', height:'250px', border:'none', background:'transparent', outline:'none', fontSize:'1.1rem', resize:'none', padding:'10px' }, 

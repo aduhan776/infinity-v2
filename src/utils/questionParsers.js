@@ -4,6 +4,8 @@
 // JSON: an array (or { "questions": [...] }) of
 //   { "question": "...", "options": ["a","b","c","d"], "answer": "B",
 //     "explanation": "...", "tags": ["cube"] }
+//   A picture: "image": "<svg …>…</svg>" for the question, and the same text in
+//   place of an option. "data:image/png;base64,…" works too.
 //   "answer" may be a letter A-D; "correctOptionIndex" (0-3) also works.
 //
 // CSV (first row = headers, Excel "Save as CSV" works):
@@ -36,6 +38,7 @@ function toQuestion(row) {
     : answerToIndex(row.answer);
   return {
     question: String(row.question ?? '').trim(),
+    image: String(row.image ?? '').trim(),
     options,
     correctOptionIndex: idx,
     explanation: String(row.explanation ?? '').trim(),

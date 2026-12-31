@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
+import { hasFigures, isFigure, readPictureFile } from '../utils/figures';
 import LatexText from './LatexText';
+import { OptionContent, QuestionFigure } from './QuestionFigure';
 
 // One question in the Pool Import preview or the Gemini review list.
 // View mode renders LaTeX; edit mode shows plain inputs.
 // props:
-//   q: { question, options[], correctOptionIndex|null, explanation, tags[], hasFigure? }
+//   q: { question, image?, options[] (text or picture), correctOptionIndex|null, explanation, tags[], hasFigure? }
 //   focusTags: allowed tags for the chapter
 //   badge: small text on the top-right (e.g. "→ main")
 //   issues: [{ code, message, level: 'error'|'warning' }]
@@ -27,8 +29,16 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
   const [editing, setEditing] = useState(startEditing);
   const [draft, setDraft] = useState(() => (startEditing ? makeDraft(q) : null));
   const [saving, setSaving] = useState(false);
+  const [pictureError, setPictureError] = useState('');
 
-  const beginEdit = () => { setDraft(makeDraft(q)); setEditing(true); };
+  const beginEdit = () => { setDraft(makeDraft(q)); setPictureError(''); setEditing(true); };
+  const pickPicture = async (file, place) => {
+    if (!file) return;
+    setPictureError('');
+    try { const value = await readPictureFile(file); setDraft(d => place(d, value)); }
+    catch (e) { setPictureError(e.message); }
+  };
+  const setOption = (i, value) => setDraft(d => ({ ...d, options: d.options.map((o, k) => (k === i ? value : o)) }));
   const finishEdit = async () => {
     // Options 5+ are kept only if filled in; the first 4 always stay.
     const options = draft.options.map(o => o.trim()).filter((o, i) => i < 4 || o !== '');
@@ -51,7 +61,7 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
     <div style={{ ...card, borderColor: border }}>
       <div style={headRow}>
         <span style={numberTag}>{typeof index === 'number' ? `#${index + 1}` : ''}{q.sourceNumber ? ` · Q${q.sourceNumber}` : ''}</span>
-        {q.hasFigure && <span style={figureTag}>Has figure (not supported yet)</span>}
+        {q.hasFigure && !hasFigures(q) && <span style={figureTag}>Has a figure: add the picture in Edit</span>}
         {badge && <span style={badgeTag(badge)}>{badge}</span>}
       </div>
 
@@ -65,11 +75,12 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
       {!editing || !draft ? (
         <>
           <div style={questionText}><LatexText text={q.question} compactSpacing /></div>
+          <QuestionFigure image={q.image} style={{ margin: '10px 0' }} />
           <div style={{ display: 'grid', gap: '6px', margin: '10px 0' }}>
             {(q.options || []).map((o, i) => (
               <div key={i} style={i === q.correctOptionIndex ? optionCorrect : optionRow}>
                 <b style={{ minWidth: '18px' }}>{LETTERS[i] || i + 1}.</b>
-                <span style={{ flex: 1 }}><LatexText text={o} /></span>
+                <span style={{ flex: 1 }}><OptionContent value={o} label={LETTERS[i]} /></span>
                 {i === q.correctOptionIndex && <span style={{ fontWeight: 800 }}>✓</span>}
               </div>
             ))}
@@ -96,12 +107,21 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
         <div style={{ display: 'grid', gap: '8px' }}>
           <label style={label}>Question</label>
           <textarea style={{ ...input, minHeight: '90px' }} value={draft.question} onChange={e => setDraft({ ...draft, question: e.target.value })} />
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            {draft.image && <OptionContent value={isFigure(draft.image) ? draft.image : `img:${draft.image}`} />}
+            <PictureInput text={draft.image ? 'Change picture' : 'Add a picture'} onPick={file => pickPicture(file, (d, value) => ({ ...d, image: value }))} />
+            {draft.image && <button type="button" style={ghostBtn} onClick={() => setDraft({ ...draft, image: '' })}>Remove picture</button>}
+          </div>
+          {pictureError && <span style={errorChip}>{pictureError}</span>}
           <label style={label}>Options (tick the correct one)</label>
           {draft.options.map((o, i) => (
             <div key={i} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
               <input type="radio" name={`ans-${index}-${q.id || ''}`} checked={draft.correctOptionIndex === i} onChange={() => setDraft({ ...draft, correctOptionIndex: i })} />
               <b style={{ minWidth: '18px' }}>{LETTERS[i] || i + 1}.</b>
-              <input style={{ ...input, flex: 1 }} value={o} onChange={e => { const next = [...draft.options]; next[i] = e.target.value; setDraft({ ...draft, options: next }); }} />
+              {isFigure(o) ? <span style={{ flex: 1 }}><OptionContent value={o} label={LETTERS[i]} /></span>
+                : <input style={{ ...input, flex: 1 }} value={o} onChange={e => setOption(i, e.target.value)} />}
+              <PictureInput text={isFigure(o) ? 'Change' : 'Picture'} onPick={file => pickPicture(file, (d, value) => ({ ...d, options: d.options.map((x, k) => (k === i ? value : x)) }))} />
+              {isFigure(o) && <button type="button" style={ghostBtn} onClick={() => setOption(i, '')}>Text</button>}
             </div>
           ))}
           <label style={label}>Explanation</label>
@@ -127,6 +147,16 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
         </div>
       )}
     </div>
+  );
+}
+
+function PictureInput({ text, onPick }) {
+  return (
+    <label style={{ ...ghostBtn, display: 'inline-block' }}>
+      {text}
+      <input type="file" accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp" style={{ display: 'none' }}
+        onChange={e => { onPick(e.target.files?.[0]); e.target.value = ''; }} />
+    </label>
   );
 }
 

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
+import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
+import { hasOnlyFigures } from '../utils/figures';
 import LatexText from '../components/LatexText'; 
 import { isPreviewTest, loadAttempt } from '../utils/attempts';
 import useBackClose from '../hooks/useBackClose';
@@ -681,9 +683,10 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
                     <span style={styles.metaItem}>📈 <strong>Score Given:</strong> {questions[selectedQIdx].type === 'Subjective' ? `${questions[selectedQIdx].score_given || 0} Marks` : ''}</span>
                   </div>
                   <p style={{...styles.detailText, fontSize: isMobile ? '0.95rem' : '1.05rem'}}><LatexText text={questions[selectedQIdx].question} compactSpacing /> </p>
+                  <QuestionFigure image={questions[selectedQIdx].image} />
                    
                   {questions[selectedQIdx].type === 'Objective' ? (
-                    <div style={styles.detailOptions}>
+                    <div style={{ ...styles.detailOptions, ...(hasOnlyFigures(questions[selectedQIdx].options) ? { gridTemplateColumns: '1fr 1fr', maxWidth: '560px', margin: '0 auto' } : {}) }}>
                       {(questions[selectedQIdx].options || []).map((opt, oIdx) => {
                         const correctAns = questions[selectedQIdx].correct !== undefined ? questions[selectedQIdx].correct : questions[selectedQIdx].correctOptionIndex;
                         const isCorrect = oIdx === parseInt(correctAns);
@@ -705,7 +708,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
                             border: borderStyle,
                             background: bgStyle
                           }}>
-                            <span>{String.fromCharCode(64 + oIdx + 1)}. <LatexText text={opt} compactSpacing /> </span>
+                            <span>{String.fromCharCode(64 + oIdx + 1)}. <OptionContent value={opt} label={String.fromCharCode(65 + oIdx)} compactSpacing /> </span>
                             {isCorrect && isUserChoice && <span style={{ color: '#22c55e', fontWeight: 'bold' }}>✨ Correct Answer & Your Choice</span>}
                             {isCorrect && !isUserChoice && <span style={{ color: '#16a34a', fontWeight: 'bold' }}>🎯 Correct Answer</span>}
                             {isUserChoice && !isCorrect && <span style={{ color: '#ef4444', fontWeight: 'bold' }}>❌ Your Wrong Choice</span>}

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
+import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
+import { hasOnlyFigures } from '../utils/figures';
 import LatexText from '../components/LatexText'; // 👈 YEH IMPORT GAYAB THA BHAI, AB FIXED HAI!
 import { useUserData } from '../context/UserDataContext';
 import { useOrders } from '../context/OrdersContext';
@@ -63,6 +65,7 @@ const ChecklistItem = ({ color = '#10b981', children }) => (
 const toFeedQuestion = (q) => ({
   id: q.id,
   question: q.question,
+  image: q.image || null,
   options: q.options || ["A", "B", "C", "D"],
   correct: q.correctOptionIndex ?? 0,
   explanation: q.explanation || "Verified conceptual reference."
@@ -245,6 +248,7 @@ const BrainFeed = () => {
         return {
           id: q.id,
           question: q.question_text || q.question,
+          image: q.question_image || null,
           options: q.options || ["A", "B", "C", "D"],
           correct: q.correct_option_index,
           explanation: q.explanation || "Verified conceptual reference.",
@@ -694,16 +698,27 @@ const BrainFeed = () => {
     const el = viewportRef.current;
     if (!el) return;
 
+    // A long card scrolls inside itself. While it still has something to show in
+    // the direction of the swipe, the swipe only reads the card: it is neither
+    // stopped nor taken as going to the next question. Decided when it starts.
     let touchStartY = 0;
-    const onTouchStart = (e) => { touchStartY = e.touches[0].clientY; };
+    let roomBelow = false;
+    let roomAbove = false;
+    const onTouchStart = (e) => {
+      touchStartY = e.touches[0].clientY;
+      const card = e.target.closest?.('[data-card-scroll]');
+      roomAbove = Boolean(card) && card.scrollTop > 1;
+      roomBelow = Boolean(card) && card.scrollHeight - card.clientHeight - card.scrollTop > 1;
+    };
     const onTouchMoveNative = (e) => {
+      if (e.touches[0].clientY < touchStartY ? roomBelow : roomAbove) return;
       if (awaitingCompletionRef.current) {
         finishMobileSession();
         return;
       }
       const movingForward = e.touches[0].clientY < touchStartY;
       if (movingForward && selectedAnswers[currentIdx] === undefined) {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         setShowWarning(true);
       }
     };
@@ -1196,7 +1211,7 @@ const BrainFeed = () => {
 
   if (isFeedActive && questions.length > 0) {
     return (
-      <div style={{ ...feedWrapperStyle, height: isMobile ? '100dvh' : '100vh' }}>
+      <div style={{ ...feedWrapperStyle, ...(isMobile ? { height: '100dvh', justifyContent: 'flex-start' } : {}) }}>
         <div style={{ ...topBarFeedStyle, padding: isMobile ? '12px 16px' : '16px 40px' }}>
           <button style={exitBtnStyle} onClick={handleTriggerExit}>End Session</button>
           {isMobile && (
@@ -1214,7 +1229,7 @@ const BrainFeed = () => {
           flexDirection: 'column',
           alignItems: 'center',
           width: '100%',
-          height: isMobile ? 'calc(100dvh - 68px)' : '84vh',
+          height: isMobile ? 'calc(100dvh - 68px - 60px)' : '84vh', // phone: top bar and the app's bottom menu
           marginTop: isMobile ? '68px' : '65px',
           boxSizing: 'border-box',
           padding: isMobile ? '0' : '0 40px',
@@ -1240,15 +1255,17 @@ const BrainFeed = () => {
                 return (
                   <div key={idx} style={{
                     ...cardSlideInstanceStyle,
-                    ...(isMobile ? { minHeight: '100%', height: 'auto', scrollSnapAlign: 'start', scrollSnapStop: 'always', padding: 0 } : {})
+                    ...(isMobile ? { scrollSnapAlign: 'start', scrollSnapStop: 'always', padding: 0 } : {})
                   }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', height: isMobile ? '100%' : 'auto', gap: isMobile ? '0' : '14px' }}>
-                      <div style={{
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', height: isMobile ? '100%' : 'auto', maxHeight: isMobile ? 'none' : '100%', gap: isMobile ? '0' : '14px' }}>
+                      <div data-card-scroll style={{
                         ...fixedQuestionCardStyle,
                         width: '100%',
                         maxWidth: isMobile ? '100%' : '610px',
                         height: isMobile ? '100%' : 'auto',
-                        maxHeight: isMobile ? 'none' : '100%',
+                        // A tall card scrolls inside: on a phone the whole card, so every option can
+                        // be reached; on a laptop the part below the header, so Next stays on screen.
+                        ...(isMobile ? { maxHeight: 'none', overflowY: 'auto' } : { flexShrink: 1, minHeight: 0 }),
                         borderRadius: isMobile ? 0 : fixedQuestionCardStyle.borderRadius,
                         border: isMobile ? 'none' : fixedQuestionCardStyle.border,
                         boxShadow: isMobile ? 'none' : fixedQuestionCardStyle.boxShadow,
@@ -1301,6 +1318,7 @@ const BrainFeed = () => {
                         
                         <div style={{ ...scrollableCardContentBody, overflowY: isMobile ? 'visible' : 'auto', flex: isMobile ? 'none' : 1 }}>
                           <h2 style={{ ...questionTextStyle, fontSize: getQuestionFontSize(q.question, isMobile) }}><LatexText text={q.question} /></h2>
+                          <QuestionFigure image={q.image} style={{ margin: '14px 0 18px' }} />
 
                           {showWarning && idx === currentIdx && (
                             <div style={inlineCardWarningStyle}>
@@ -1308,7 +1326,7 @@ const BrainFeed = () => {
                             </div>
                           )}
 
-                          <div style={optionsContainerStyle}>
+                          <div style={{ ...optionsContainerStyle, ...(hasOnlyFigures(q.options) ? figureOptionsStyle : {}) }}>
                             {q.options.map((opt, oIdx) => {
                               let dynamicBg = '#ffffff';
                               let dynamicBorder = '#e2e8f0';
@@ -1341,7 +1359,7 @@ const BrainFeed = () => {
                                 <React.Fragment key={oIdx}>
                                   {/* 💡 Explanation pops up directly above the correct option, once the server confirms it */}
                                   {resultData && isCorrectOption && (
-                                    <div style={explanationPopupStyle}>
+                                    <div style={{ ...explanationPopupStyle, ...(hasOnlyFigures(q.options) ? { gridColumn: '1 / -1', order: -1 } : {}) }}>
                                       <p style={explanationPopupText}>
                                         <LatexText text={resultData.explanation} />
                                       </p>
@@ -1358,7 +1376,7 @@ const BrainFeed = () => {
                                       cursor: itemChoice !== undefined ? 'default' : 'pointer'
                                     }}
                                   >
-                                    <span style={optLabelMarker}>{String.fromCharCode(64 + oIdx + 1)}.</span> <LatexText text={opt} />
+                                    <span style={optLabelMarker}>{String.fromCharCode(64 + oIdx + 1)}.</span> <OptionContent value={opt} label={String.fromCharCode(65 + oIdx)} />
                                   </button>
                                 </React.Fragment>
                               );
@@ -1771,6 +1789,8 @@ const indigoBadgeStyle = { background: '#e0e7ff', color: '#4f46e5', padding: '4p
 const indigoActionBtnStyle = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' };
 // Price of one BrainFeed session (charged by the server when it is ordered).
 const BRAINFEED_SESSION_NEUX = 15;
+// Options that are pictures: two in a row, the explanation above all of them.
+const figureOptionsStyle = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' };
 // Rectangular-with-rounded-corners quota badge (distinct from the fully pill-shaped AI Labs badges, per request)
 const quotaBadgeStyle = { background: '#e0e7ff', color: ACCENT, padding: '8px 18px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '700', whiteSpace: 'nowrap', border: '1px solid #c7d2fe' };
 const backLinkStyle = { background: 'none', border: 'none', color: ACCENT, fontWeight: '700', fontSize: '0.85rem', cursor: 'pointer', padding: 0 };

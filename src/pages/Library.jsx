@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import { removeLocalDraft } from '../utils/localDb';
+import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
+import { isFigure } from '../utils/figures';
 import LatexText from '../components/LatexText'; 
 import useBackClose from '../hooks/useBackClose';
 
@@ -45,6 +47,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
             id: q.id,
             topic: q.topic || q.subject || "Saved Question",
             question: q.question,
+            image: q.image || null,
             answer: (q.type === 'Objective' && Array.isArray(q.options) && q.correctOptionIndex !== null && q.correctOptionIndex !== undefined)
               ? q.options[q.correctOptionIndex]
               : "Subjective — evaluated by AI",
@@ -358,7 +361,8 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
             </div>
             <div style={modalBody}>
               <h2 style={{ ...modalQText, fontSize: '1em' }}><LatexText text={selectedItem.question} /></h2>
-              <div style={correctAnswerBox}>Verified Correct Response: {selectedItem.answer}</div>
+              <QuestionFigure image={selectedItem.image} style={{ margin: '14px 0' }} />
+              <div style={correctAnswerBox}>Verified Correct Response: {isFigure(selectedItem.answer) ? <OptionContent value={selectedItem.answer} /> : selectedItem.answer}</div>
               <div style={explanationBoxModal}>
                 <strong style={{display: 'block', marginBottom: '8px', color: ACCENT}}>Simple Explanation:</strong>
                 <p style={{fontSize: '0.85em', color: '#334155', lineHeight: '1.6', margin: 0}}><LatexText text={selectedItem.explanation || "No explanation provided."} /></p>
