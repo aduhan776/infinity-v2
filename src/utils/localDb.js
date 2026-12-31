@@ -161,3 +161,22 @@ export const deleteFromLocalStore = async (storeName, id) => {
     tx.onabort = () => reject(tx.error);
   });
 };
+
+/**
+ * Remove every copy of a paused test on this device: the quick resume copy and
+ * the record above. With one of them left, starting the test again brings the
+ * old answers and the old clock back. Never throws.
+ */
+export const removeLocalDraft = async (testId) => {
+  try {
+    const drafts = JSON.parse(localStorage.getItem('infinity_saved_for_later')) || [];
+    localStorage.setItem('infinity_saved_for_later', JSON.stringify(drafts.filter(d => d.id !== testId)));
+  } catch (err) {
+    console.warn('Saved-for-later cleanup failed:', err);
+  }
+  try {
+    await deleteFromLocalStore(STORES.TEST_SESSIONS, testId);
+  } catch (err) {
+    console.warn('Local draft cleanup failed:', err);
+  }
+};

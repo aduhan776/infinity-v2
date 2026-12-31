@@ -93,7 +93,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
               attemptId: row.id,
               title: row.title,
               score: row.score || "0.00",
-              accuracy: row.accuracy || "0%",
+              accuracy: `${row.accuracy || 0}%`,
               date: new Date(row.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
               timeLeft: row.time_left,
               rawSeconds: row.raw_seconds,

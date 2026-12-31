@@ -4,7 +4,7 @@ import { supabase } from '../supabaseClient';
 import { authFetch } from '../utils/apiClient';
 import LatexText from '../components/LatexText';
 import { QRCodeCanvas } from 'qrcode.react';
-import { saveToLocalStore, deleteFromLocalStore, getFromLocalStore } from '../utils/localDb';
+import { saveToLocalStore, deleteFromLocalStore, getFromLocalStore, removeLocalDraft } from '../utils/localDb';
 import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 import { ReportButton, ReportDialog } from '../components/ReportQuestion';
 import useQuestionReports from '../hooks/useQuestionReports';
@@ -372,9 +372,9 @@ const TestPortal = ({ testData, onExit }) => {
   const firstSectionSeconds = () => (hasSections && isSectionalTimed ? data.sections[0].time : (data.time || 180)) * 60;
   const [sectionTimeLeft, setSectionTimeLeft] = useState(() => data.sectionTimeLeft ?? firstSectionSeconds());
 
-  // --- STOPWATCH STATES ---
-  const [timeTracker, setTimeTracker] = useState({}); 
-  const [qStopwatch, setQStopwatch] = useState(0);    
+  // --- STOPWATCH --- seconds spent on each question, by its place in the paper
+  const [timeTracker, setTimeTracker] = useState({});
+  const qStopwatch = timeTracker[currentQ] || 0;
 
   const stateRef = useRef({ answers, uploads, globalTimeLeft, sectionTimeLeft, currentSectionIdx, timeTracker, questions, isSubmitting });
   useEffect(() => {
@@ -889,13 +889,7 @@ const TestPortal = ({ testData, onExit }) => {
     // Saved. The server has removed the paused copy of this test; now the copies on this device.
     intentionalExitRef.current = true;
     clearAutosave(data.id);
-    deleteFromLocalStore("test_sessions", data.id).catch(err => console.warn("Local draft cleanup failed:", err));
-    try {
-      const drafts = JSON.parse(localStorage.getItem('infinity_saved_for_later')) || [];
-      localStorage.setItem('infinity_saved_for_later', JSON.stringify(drafts.filter(d => d.id !== data.id)));
-    } catch (e) {
-      console.warn("Saved-for-later cleanup failed:", e);
-    }
+    removeLocalDraft(data.id);
     onExit(report); // leaves this page, so the overlay stays until then
   }, [data, onExit]);
 
@@ -925,19 +919,15 @@ const TestPortal = ({ testData, onExit }) => {
     return () => clearInterval(timer);
   }, [isPaused, isSectionalTimed, handleFinalSubmit, handleSectionTimeout]);
 
+  // Counts the question on screen straight into timeTracker. A separate stopwatch
+  // used to write 0 over the first question's time when a paused test was resumed.
   useEffect(() => {
     if (isPaused || isSubmitting) return;
-    setQStopwatch(timeTracker[currentQ] || 0);
     const qTimer = setInterval(() => {
-      setQStopwatch(prev => prev + 1);
+      setTimeTracker(prev => ({ ...prev, [currentQ]: (prev[currentQ] || 0) + 1 }));
     }, 1000);
     return () => clearInterval(qTimer);
   }, [currentQ, isPaused, isSubmitting]);
-
-  useEffect(() => {
-    if (isSubmitting) return;
-    setTimeTracker(prev => ({ ...prev, [currentQ]: qStopwatch }));
-  }, [qStopwatch, currentQ, isSubmitting]);
 
   // 🚨 SAFETY CEILING: absolute max file size accepted before we even try to process it
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10MB

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
+import { removeLocalDraft } from '../utils/localDb';
 import LatexText from '../components/LatexText'; 
 import useBackClose from '../hooks/useBackClose';
 
@@ -260,6 +261,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
           });
           const resData = await res.json();
           if (!resData.success) throw new Error(resData.error || "Delete failed");
+          await removeLocalDraft(id);
           setSavedTests(savedTests.filter(item => item.id !== id));
           if (selectedItem && selectedItem.id === id) setSelectedItem(null);
           alert("Success: Draft snapshot discarded safely.");
