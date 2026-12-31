@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { hasFigures, isFigure, readPictureFile } from '../utils/figures';
 import LatexText from './LatexText';
 import { OptionContent, QuestionFigure } from './QuestionFigure';
@@ -27,6 +27,7 @@ function makeDraft(q) {
 }
 
 export default function PoolQuestionCard({ index, q, focusTags = [], badge, issues = [], footer, actions, onSave, onRemove, startEditing = false, saveLabel = 'Done', waitForSave = false, onEditing }) {
+  const answerGroup = useId(); // several edit forms can be open at once
   const [editing, setEditing] = useState(startEditing);
   const [draft, setDraft] = useState(() => (startEditing ? makeDraft(q) : null));
   const [saving, setSaving] = useState(false);
@@ -117,7 +118,7 @@ export default function PoolQuestionCard({ index, q, focusTags = [], badge, issu
           <label style={label}>Options (tick the correct one)</label>
           {draft.options.map((o, i) => (
             <div key={i} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <input type="radio" name={`ans-${index}-${q.id || ''}`} checked={draft.correctOptionIndex === i} onChange={() => setDraft({ ...draft, correctOptionIndex: i })} />
+              <input type="radio" name={answerGroup} checked={draft.correctOptionIndex === i} onChange={() => setDraft({ ...draft, correctOptionIndex: i })} />
               <b style={{ minWidth: '18px' }}>{LETTERS[i] || i + 1}.</b>
               {isFigure(o) ? <span style={{ flex: 1 }}><OptionContent value={o} label={LETTERS[i]} /></span>
                 : <input style={{ ...input, flex: 1 }} value={o} onChange={e => setOption(i, e.target.value)} />}
