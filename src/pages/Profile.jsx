@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; // ⚡ Linked cloud connection gateway
 
 const Profile = () => {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [savingTarget, setSavingTarget] = useState(false);
   
@@ -194,6 +196,13 @@ const Profile = () => {
               </span>
             </div>
           </div>
+
+          {!isAdmin && (
+            <div style={deleteRow}>
+              <span style={{ color: '#64748b', fontSize: '0.82rem', fontWeight: 500 }}>Delete your account and all your data.</span>
+              <button type="button" style={deleteBtn} onClick={() => navigate('/delete-account')}>Delete account</button>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -214,6 +223,8 @@ const labelStyle = { display: 'block', fontSize: '0.72rem', fontWeight: 'bold', 
 const inputStyle = { width: '100%', padding: '12px 16px', borderRadius: '12px', border: '1px solid #e2e8f0', fontSize: '1rem', outline: 'none', background: '#f8fafc', fontWeight: '500', boxSizing: 'border-box' };
 const formFlexRow = { display: 'flex', gap: '20px', width: '100%' };
 const lockBadge = { fontSize: '0.62rem', background: '#fee2e2', color: '#ef4444', padding: '2px 8px', borderRadius: '4px', marginLeft: '8px', fontWeight: 'bold' };
+const deleteRow = { display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'space-between', alignItems: 'center', marginTop: '28px', paddingTop: '18px', borderTop: '1px solid #f1f5f9' };
+const deleteBtn = { border: '1px solid #fecaca', background: '#fff', color: '#dc2626', borderRadius: '10px', padding: '9px 16px', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' };
 const loadingWrapper = { display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '80vh', background: '#fff' };
 
 export default Profile;

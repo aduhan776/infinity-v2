@@ -5,6 +5,7 @@ import PoolItemSections from '../components/PoolItemSections';
 import BulkUpload from '../components/BulkUpload';
 import FocusTagsEditor from '../components/FocusTagsEditor';
 import ReportedQuestions from '../components/ReportedQuestions';
+import RefundsDue from '../components/RefundsDue';
 import {
   GEMINI_MODELS, MAX_INLINE_FILE_BYTES, extractQuestions, getSavedKey, getSavedModel,
   getTodayUsage, saveKey, saveModel, testKey
@@ -114,6 +115,8 @@ export default function PoolImport() {
         <h2 style={h2}>Pool Import</h2>
         <p style={muted}>Admins only. Questions go into the shared pool: {mainTarget} main per chapter + level, the rest into reserve.</p>
       </div>
+
+      <RefundsDue />
 
       {/* Gemini key — only the single-chapter tab uses Gemini */}
       {tab === 'import' && <div style={panel}>

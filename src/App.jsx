@@ -14,6 +14,7 @@ import Login from './pages/Login';
 import MobileUpload from './pages/MobileUpload';
 import Recharge from './pages/Recharge';
 import PoolImport from './pages/PoolImport';
+import DeleteAccount, { takeReturnToDeleteAccount } from './pages/DeleteAccount';
 import './App.css';
 import { supabase } from './supabaseClient'; 
 import { deriveUsernameFromEmail } from './utils/authHelpers';
@@ -283,6 +284,11 @@ function AppShell() {
     }
   }, []);
 
+  // Signed in from the "Delete account" page: back to it.
+  useEffect(() => {
+    if (session && takeReturnToDeleteAccount()) navigate('/delete-account', { replace: true });
+  }, [session, navigate]);
+
   const startTestHandler = (test) => {
     grantTestTicket();
     setCurrentTestData(test);
@@ -370,6 +376,11 @@ function AppShell() {
         )}
       </div>
     );
+  }
+
+  // Also for visitors who are not signed in (the web link for Google Play).
+  if (location.pathname === '/delete-account') {
+    return <DeleteAccount session={session} />;
   }
 
   if (!session) {

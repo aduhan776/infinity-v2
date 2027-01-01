@@ -42,6 +42,15 @@ export function pickSavedRun(device, server, sameTab) {
   return device.attemptId === server.attemptId && device.rawSeconds < server.rawSeconds ? device : server;
 }
 
+// The account was deleted: removes what this device keeps for it (the running
+// test, the list of chosen exams, the open BrainFeed session).
+export function clearAccountFromDevice(userId) {
+  try {
+    Object.keys(localStorage).filter(key => key.includes(userId)).forEach(key => localStorage.removeItem(key));
+    Object.keys(sessionStorage).filter(key => key.startsWith('infinity_')).forEach(key => sessionStorage.removeItem(key));
+  } catch { /* storage blocked: nothing was saved */ }
+}
+
 // Until 31 Dec 2026 paused tests and BrainFeed sessions were kept on the device
 // too, without the account they belong to. Removes what is left of that.
 export function removeOldDeviceCopies() {
