@@ -2,17 +2,23 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
-import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
-import { hasOnlyFigures } from '../utils/figures';
-import LatexText from '../components/LatexText'; 
 import { isPreviewTest, loadAttempt } from '../utils/attempts';
 import useBackClose from '../hooks/useBackClose';
 import TestSummary from '../components/TestSummary';
 import TestRankings from '../components/TestRankings';
+import SolutionList from '../components/SolutionList';
+import SolutionScreen from '../components/SolutionScreen';
+import SwipePager from '../components/SwipePager';
+import { ReportDialog } from '../components/ReportQuestion';
+import useQuestionReports from '../hooks/useQuestionReports';
+import { reportKey } from '../utils/questionReports';
+import { filtersWithCounts, kindsOf } from '../utils/solutionFilters';
 import { resultStats, sectionKeyOf, shortTitle } from '../utils/resultStats';
 
 const NO_QUESTIONS = [];
 const NOTHING = {};
+// Only questions of the shared pool (AI Labs) can be saved to the Library.
+const POOL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const AnalysisPortal = ({ results, onBack }) => {
   // 🧭 WHERE THE RESULT COMES FROM
@@ -50,7 +56,7 @@ const AnalysisPortal = ({ results, onBack }) => {
   }, [urlAttemptId, results]);
 
 
-  const [activeFilter, setActiveFilter] = useState('all');
+  const [filter, setFilter] = useState('all'); // one filter for the list and the opened question
   const [selectedQIdx, setSelectedQIdx] = useState(null);
   const [viewingImageFor, setViewingImageFor] = useState(null); // storage path currently being fetched
 
@@ -83,26 +89,20 @@ const AnalysisPortal = ({ results, onBack }) => {
     }
   };
 
-  const closeDetailedReview = () => {
+  // 🔙 Back closes the opened question (one marker for the whole time it is open;
+  // next/prev inside it does not add history entries).
+  const [shouldShowInList, setShouldShowInList] = useState(null); // the question the student comes back from
+  const closeSolution = () => {
+    setShouldShowInList({ index: selectedQIdx });
     setSelectedQIdx(null);
-    setShowExplanation(false);
   };
-  const [showExplanation, setShowExplanation] = useState(false); 
-
-  // 🔙 Back closes the Detailed Review popup (one marker for the whole time it is open;
-  // next/prev inside the popup does not add history entries).
-  useBackClose(selectedQIdx !== null, () => { setSelectedQIdx(null); setShowExplanation(false); });
+  useBackClose(selectedQIdx !== null, closeSolution);
   const [savedStatus, setSavedStatus] = useState({}); 
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
   const [activeTab, setActiveTab] = useState('analysis'); // mobile only: 'analysis' | 'solutions'
 
-  // Refs for swipe detection (mobile touch only) and section scroll targets
-  const touchStartXRef = useRef(null);
-  const touchStartYRef = useRef(null);
-  const tabTouchStartXRef = useRef(null);
-  const tabTouchStartYRef = useRef(null);
-  const sectionRefs = useRef({});
-  const detailScrollRef = useRef(null);
+  const tabLineRef = useRef(null);
+  const listRef = useRef(null);
 
   // --- 📱 MOBILE DETECTION (JS-based, matches rest of codebase) ---
   useEffect(() => {
@@ -117,7 +117,7 @@ const AnalysisPortal = ({ results, onBack }) => {
     answers = NOTHING, 
     uploads = NOTHING, 
     timeLeft = 0, 
-    timeTracker = {}, 
+    timeTracker = NOTHING, 
     title = "Test Results", 
     id 
   } = resolvedResults || {};
@@ -126,9 +126,6 @@ const AnalysisPortal = ({ results, onBack }) => {
   // Library and the ranking. They are not calculated again on this page.
   const totalScore = parseFloat(resolvedResults?.score) || 0;
   const accuracy = parseFloat(resolvedResults?.accuracy) || 0;
-
-  // A question whose answer key is missing (null) counts neither as right nor as wrong.
-  const hasKey = (q) => (q?.correct ?? q?.correctOptionIndex ?? null) !== null;
 
   const stats = useMemo(() => resultStats(questions, answers, uploads), [questions, answers, uploads]);
 
@@ -174,8 +171,26 @@ const AnalysisPortal = ({ results, onBack }) => {
     return () => { cancelled = true; };
   }, [id, isTestSeriesTest]);
 
-  const handleSaveQuestion = async (e, q) => {
-    if (e) e.stopPropagation(); 
+  // ⏱️ Average time and "got it right" per question, Test Series only. Extra
+  // information: without it the solutions simply show the student's own time.
+  const attemptId = resolvedResults?.attemptId;
+  const [questionStats, setQuestionStats] = useState(NOTHING);
+  useEffect(() => {
+    if (!isTestSeriesTest || !attemptId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/attempts/${encodeURIComponent(attemptId)}/question-stats`);
+        const json = await res.json();
+        if (!cancelled && json.success) setQuestionStats(json.stats || NOTHING);
+      } catch (err) {
+        console.warn('Average times could not be loaded:', err);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [attemptId, isTestSeriesTest]);
+
+  const handleSaveQuestion = async (q) => {
     if (!q) return;
 
     try {
@@ -196,7 +211,7 @@ const AnalysisPortal = ({ results, onBack }) => {
 
       if (data.success) {
         setSavedStatus(prev => ({ ...prev, [q.question]: true }));
-        alert("Question saved to your library! 🔖");
+        // the filled bookmark says it
       } else {
         // Most likely cause: this question isn't from the shared pool
         // (e.g. an admin-made test, or a test generated before the pool
@@ -216,121 +231,71 @@ const AnalysisPortal = ({ results, onBack }) => {
     return m > 0 ? `${m}m ${s}s` : `${s}s`;
   };
 
-  const getQStatus = (idx) => {
-    if (!questions || !questions[idx]) return 'unattempted';
-    const hasAns = answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "";
-    const hasUp = uploads[idx] && uploads[idx].length > 0;
-    if (!hasAns && !hasUp) return 'unattempted';
-    if (questions[idx].type === 'Objective' && hasKey(questions[idx])) {
-      const correctAns = questions[idx].correct !== undefined ? questions[idx].correct : questions[idx].correctOptionIndex;
-      return parseInt(answers[idx]) === parseInt(correctAns) ? 'correct' : 'incorrect';
-    }
-    return 'attempted';
+  // --- 💡 SOLUTIONS ---
+  const kinds = useMemo(() => kindsOf(questions, answers, uploads), [questions, answers, uploads]);
+  const filters = useMemo(() => filtersWithCounts(kinds), [kinds]);
+  const shown = useMemo(() => kinds.flatMap((kind, i) => (filter === 'all' || kind === filter ? [i] : [])), [kinds, filter]);
+
+  // Changed while a question is open: it stays open if it belongs to the new
+  // filter, otherwise the first question of the filter opens.
+  const changeFilter = (next) => {
+    setFilter(next);
+    if (selectedQIdx !== null && next !== 'all' && kinds[selectedQIdx] !== next) setSelectedQIdx(kinds.indexOf(next));
   };
 
-  const filteredIndices = questions ? questions.map((_, i) => i).filter(idx => {
-    const status = getQStatus(idx);
-    if (activeFilter === 'attempted') return status !== 'unattempted';
-    if (activeFilter === 'unattempted') return status === 'unattempted';
-    if (activeFilter === 'incorrect') return status === 'incorrect';
-    return true;
-  }) : [];
+  // 🚩 "Report this question", as in the test
+  const reports = useQuestionReports(questions.length > 0);
+  const keyForReport = (i) => reportKey(questions[i].id, id, i + 1);
+  const reportQuestion = (i, answerIsVisible) => reports.open({
+    key: keyForReport(i),
+    questionId: questions[i].id,
+    testId: id,
+    questionNo: i + 1,
+    from: 'analysis',
+    canReportAnswer: answerIsVisible,
+    hasOptions: questions[i].type === 'Objective'
+  });
 
-  const hasSections = stats.sections.length > 1;
+  const forSolutions = {
+    questions, kinds, times: timeTracker, sections: stats.sections, sectionKey: i => sectionKeyOf(questions[i]),
+    shown, filters, filter, onFilter: changeFilter, isMobile,
+    canSave: i => POOL_ID.test(String(questions[i].id)), isSaved: i => !!savedStatus[questions[i].question], onSave: i => handleSaveQuestion(questions[i])
+  };
 
   // From a circle of the Test Analysis tab: the solutions of that section. The
   // list may be hidden or filtered at that moment, so it is scrolled to after
-  // the next drawing.
+  // the next drawing. On phones the tab scrolls, on laptops the page. Coming
+  // back from a question, the list shows that question.
+  const scrollListTo = (selector, block) => {
+    const target = listRef.current?.querySelector(selector);
+    const tab = isMobile && target?.closest('[data-page]');
+    if (!target) return;
+    if (!tab) { target.scrollIntoView({ block, behavior: block === 'start' ? 'smooth' : 'auto' }); return; }
+    const top = target.getBoundingClientRect().top - tab.getBoundingClientRect().top;
+    if (block === 'start') tab.scrollBy(0, top - 12);
+    else if (top < 0 || top > tab.clientHeight - 100) tab.scrollBy(0, top - tab.clientHeight / 3);
+  };
   const [sectionToShow, setSectionToShow] = useState(null);
   const openSection = (key) => {
     setActiveTab('solutions');
-    setActiveFilter('all');
+    setFilter('all');
     setSectionToShow({ key });
   };
   useEffect(() => {
-    if (sectionToShow) sectionRefs.current[sectionToShow.key]?.scrollIntoView({ block: 'start', behavior: isMobile ? 'auto' : 'smooth' });
+    if (sectionToShow) scrollListTo(`[data-section="${sectionToShow.key}"]`, 'start');
   }, [sectionToShow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (shouldShowInList) scrollListTo(`[data-question="${shouldShowInList.index}"]`, 'nearest');
+  }, [shouldShowInList]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Another tab starts at its top, not where the last one was scrolled to.
-  const pageRef = useRef(null);
-  const openTab = (tab) => {
-    setActiveTab(tab);
-    if (tab !== activeTab) pageRef.current?.scrollIntoView({ block: 'start' });
-  };
-
-  // --- 👉👈 SWIPE NAVIGATION (mobile touch only) ---
-  // Navigates within filteredIndices so it respects whichever filter
-  // (all / attempted / unattempted / incorrect) is currently active —
-  // same navigable set used by the Previous/Next buttons.
-  const goToAdjacentQuestion = (direction) => {
-    if (selectedQIdx === null) return;
-    const posInFiltered = filteredIndices.indexOf(selectedQIdx);
-    if (posInFiltered === -1) return;
-    const nextPos = posInFiltered + direction;
-    if (nextPos < 0 || nextPos >= filteredIndices.length) return;
-    setSelectedQIdx(filteredIndices[nextPos]);
-    setShowExplanation(false);
-    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
-  };
-
-  const handleTouchStart = (e) => {
-    if (!isMobile) return;
-    touchStartXRef.current = e.touches[0].clientX;
-    touchStartYRef.current = e.touches[0].clientY;
-  };
-
-  const handleTouchEnd = (e) => {
-    if (!isMobile || touchStartXRef.current === null) return;
-    const touchEndX = e.changedTouches[0].clientX;
-    const touchEndY = e.changedTouches[0].clientY;
-    const deltaX = touchEndX - touchStartXRef.current;
-    const deltaY = touchEndY - touchStartYRef.current;
-    touchStartXRef.current = null;
-    touchStartYRef.current = null;
-
-    // Ignore mostly-vertical swipes (user is scrolling, not navigating)
-    if (Math.abs(deltaY) > Math.abs(deltaX)) return;
-    const SWIPE_THRESHOLD = 50;
-    if (deltaX > SWIPE_THRESHOLD) {
-      goToAdjacentQuestion(-1); // swipe right → previous
-    } else if (deltaX < -SWIPE_THRESHOLD) {
-      goToAdjacentQuestion(1); // swipe left → next
-    }
-  };
-
-  const currentPosInFiltered = selectedQIdx !== null ? filteredIndices.indexOf(selectedQIdx) : -1;
-  const isFirstInFiltered = currentPosInFiltered <= 0;
-  const isLastInFiltered = currentPosInFiltered === filteredIndices.length - 1;
-
-  // --- 👉👈 SWIPE BETWEEN TABS (mobile only, top-level Analysis/Solutions) ---
-  const handleTabTouchStart = (e) => {
-    if (!isMobile) return;
-    tabTouchStartXRef.current = e.touches[0].clientX;
-    tabTouchStartYRef.current = e.touches[0].clientY;
-  };
-
-  const handleTabTouchEnd = (e) => {
-    if (!isMobile || tabTouchStartXRef.current === null) return;
-    const endX = e.changedTouches[0].clientX;
-    const endY = e.changedTouches[0].clientY;
-    const deltaX = endX - tabTouchStartXRef.current;
-    const deltaY = endY - tabTouchStartYRef.current;
-    tabTouchStartXRef.current = null;
-    tabTouchStartYRef.current = null;
-
-    if (Math.abs(deltaY) > Math.abs(deltaX)) return; // vertical scroll, ignore
-    const SWIPE_THRESHOLD = 50;
-    // Mirrors the tab bar's own order. Rankings joins the sequence only when
-    // it is actually rendered (Test Series only) — on an AI Labs test this
-    // stays the exact two-tab analysis <-> solutions swipe it has always been.
-    const tabOrder = isTestSeriesTest ? ['analysis', 'solutions', 'rankings'] : ['analysis', 'solutions'];
-    const currentIdx = tabOrder.indexOf(activeTab);
-    if (currentIdx === -1) return;
-    if (deltaX < -SWIPE_THRESHOLD && currentIdx < tabOrder.length - 1) {
-      openTab(tabOrder[currentIdx + 1]); // swipe left → next tab
-    } else if (deltaX > SWIPE_THRESHOLD && currentIdx > 0) {
-      openTab(tabOrder[currentIdx - 1]); // swipe right → previous tab
-    }
+  // --- 📱 TABS (phones) --- they follow the finger, and so does the line below them
+  const tabs = [['analysis', 'Test Analysis'], ['solutions', 'Solutions'], ...(isTestSeriesTest ? [['rankings', 'Rankings']] : [])];
+  const tabIndex = Math.max(0, tabs.findIndex(([tab]) => tab === activeTab));
+  const moveTabLine = (position, ms) => {
+    const line = tabLineRef.current;
+    if (!line) return;
+    line.style.transition = ms ? `transform ${ms}ms cubic-bezier(.22, .8, .3, 1)` : 'none';
+    line.style.transform = `translateX(${Math.min(tabs.length - 1, Math.max(0, position)) * 100}%)`;
   };
 
   // 🏆 The same box on the phone tab and in the laptop side panel.
@@ -363,428 +328,95 @@ const AnalysisPortal = ({ results, onBack }) => {
     );
   }
 
-  return (
-    <div ref={pageRef} style={{ ...styles.container, ...(isMobile ? styles.containerMobile : {}) }}>
+  const summary = (
+    <TestSummary
+      stats={stats}
+      score={totalScore}
+      accuracy={accuracy}
+      timeLeft={formatTime(timeLeft)}
+      rankings={isTestSeriesTest ? rankings : null}
+      isMobile={isMobile}
+      onOpenSection={openSection}
+    />
+  );
+  const solutions = <div ref={listRef}><SolutionList {...forSolutions} onOpen={setSelectedQIdx} /></div>;
 
-      {/* ================= TOP LINE: back arrow + name of the test; on phones the tabs too ================= */}
-      <div style={{ ...styles.topBar, ...(isMobile ? styles.topBarMobile : {}) }}>
-        <div style={{ ...styles.titleRow, ...(isMobile ? styles.titleRowMobile : {}) }}>
-          <button type="button" onClick={onBack} aria-label="Back" style={styles.backArrow}>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12H4M10.5 5.5 4 12l6.5 6.5" /></svg>
-          </button>
-          <h1 title={shortTitle(title)} style={{ ...styles.testName, fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{shortTitle(title)}</h1>
-        </div>
-        {isMobile && (
+  const topLine = (
+    <div style={{ ...styles.titleRow, ...(isMobile ? styles.titleRowMobile : {}) }}>
+      <button type="button" onClick={onBack} aria-label="Back" style={styles.backArrow}>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12H4M10.5 5.5 4 12l6.5 6.5" /></svg>
+      </button>
+      <h1 title={shortTitle(title)} style={{ ...styles.testName, fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{shortTitle(title)}</h1>
+    </div>
+  );
+
+  return (
+    <>
+      {isMobile ? (
+        // Every tab scrolls by itself and stays as it is when another one is
+        // opened, so the liquid of "Test Analysis" fills only once.
+        <div style={styles.phone}>
+          {topLine}
           <div style={styles.tabBarMobile}>
-            {[['analysis', 'Test Analysis'], ['solutions', 'Solutions'], ...(isTestSeriesTest ? [['rankings', 'Rankings']] : [])].map(([tab, name]) => (
-              <button key={tab} type="button" onClick={() => openTab(tab)} aria-pressed={activeTab === tab}
+            {tabs.map(([tab, name]) => (
+              <button key={tab} type="button" onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab}
                 style={{ ...styles.tabBtnMobile, ...(activeTab === tab ? styles.tabBtnActiveMobile : {}) }}>
                 {name}
               </button>
             ))}
+            <span ref={tabLineRef} aria-hidden="true" style={{ ...styles.tabLine, width: `${100 / tabs.length}%` }} />
           </div>
-        )}
-      </div>
-
-      <div
-        style={isMobile ? { width: '100%', minHeight: 'calc(100vh - 110px)', padding: '12px', boxSizing: 'border-box' } : { display: 'contents' }}
-        onTouchStart={isMobile ? handleTabTouchStart : undefined}
-        onTouchEnd={isMobile ? handleTabTouchEnd : undefined}
-      >
-
-      {/* ================= SECTION 1: TEST ANALYSIS =================
-          Stays mounted on the other tabs, so the liquid fills only once. */}
-      <div style={{ display: isMobile && activeTab !== 'analysis' ? 'none' : 'block', marginBottom: isMobile ? 0 : '30px' }}>
-        <TestSummary
-          stats={stats}
-          score={totalScore}
-          accuracy={accuracy}
-          timeLeft={formatTime(timeLeft)}
-          rankings={isTestSeriesTest ? rankings : null}
-          isMobile={isMobile}
-          onOpenSection={openSection}
-        />
-      </div>
-
-      {/* 🖥️ On desktop, Solutions and Rankings sit side by side in a flex row.
-          Everywhere else (mobile, or an AI Labs test with no leaderboard) this
-          wrapper is display:contents, so the layout is exactly what it was
-          before — Solutions simply stays a direct child of the container. */}
-      <div style={!isMobile && isTestSeriesTest ? styles.splitRowDesktop : { display: 'contents' }}>
-
-      {/* ================= SECTION 2: SOLUTIONS / QUESTIONS LIST ================= */}
-      {(!isMobile || activeTab === 'solutions') && (
-      <div style={{ ...styles.solutionsSection, ...(isMobile ? styles.solutionsSectionMobile : {}), ...(!isMobile && isTestSeriesTest ? { flex: 1, minWidth: 0 } : {}) }}>
-        <h2 style={{ ...styles.solutionsSectionTitle, ...(isMobile ? styles.solutionsSectionTitleMobile : {}) }}>Solutions</h2>
-
-        {/* Section nav — only shown for multi-section papers */}
-        {hasSections && (
-          <div style={{ ...styles.sectionNavBar, ...(isMobile ? styles.horizontalScrollMobile : {}) }}>
-            {stats.sections.map(sec => (
-              <button
-                key={sec.key}
-                onClick={() => openSection(sec.key)}
-                style={{ ...styles.sectionNavBtn, ...(isMobile ? styles.noWrapMobile : {}) }}
-              >
-                {sec.name}
-              </button>
-            ))}
+          <SwipePager index={tabIndex} count={tabs.length} keyOf={i => tabs[i][0]} keepAll resetScroll={false}
+            onChange={i => setActiveTab(tabs[i][0])} onMove={moveTabLine} pageStyle={{ background: '#f8fafc' }}
+            renderPage={i => <div style={{ padding: '12px' }}>{{ analysis: summary, solutions, rankings: rankingsBox }[tabs[i][0]]}</div>} />
+        </div>
+      ) : (
+        <div style={styles.container}>
+          <div style={{ marginBottom: '24px' }}>{topLine}</div>
+          <div style={{ marginBottom: '30px' }}>{summary}</div>
+          {/* Solutions and Rankings side by side; an AI Labs test has no ranking. */}
+          <div style={styles.splitRowDesktop}>
+            <div style={{ ...styles.solutionsSection, flex: 1, minWidth: 0 }}>
+              <h2 style={styles.solutionsSectionTitle}>Solutions</h2>
+              {solutions}
+            </div>
+            {/* Its own scroll container (sticky + capped height), so paging
+                through Solutions never moves this list, and vice versa. */}
+            {isTestSeriesTest && <aside style={styles.rankingsPanelDesktop}>{rankingsBox}</aside>}
           </div>
-        )}
-
-        <div style={{ ...styles.filterBar, ...(isMobile ? styles.horizontalScrollMobile : {}) }}>
-          {['all', 'attempted', 'unattempted', 'incorrect'].map(f => (
-            <button key={f} 
-               style={{
-                 ...(activeFilter === f ? styles.activeFilter : styles.filterBtn),
-                 ...(isMobile ? styles.noWrapMobile : {})
-               }}
-               onClick={() => setActiveFilter(f)}>
-              {f.charAt(0).toUpperCase() + f.slice(1)}
-            </button>
-          ))}
         </div>
-
-        <div style={{ ...styles.listGrid, ...(isMobile ? styles.listGridMobile : {}) }}>
-          {filteredIndices.map((idx, place) => {
-            if (!questions[idx]) return null;
-            const status = getQStatus(idx);
-            const isIncorrect = status === 'incorrect';
-            const bgColor = status === 'correct' ? '#f0fdf4' : isIncorrect ? '#fef2f2' : '#fff';
-            const borderColor = status === 'correct' ? '#22c55e' : isIncorrect ? '#ef4444' : '#e2e8f0';
-            const isQuestionSaved = !!savedStatus[questions[idx].question];
-            const secKey = sectionKeyOf(questions[idx]);
-
-            // Attach a ref to the first card of each new section, so the
-            // section nav bar can scroll to it.
-            const isFirstOfSection = hasSections && secKey !== null && (place === 0 || sectionKeyOf(questions[filteredIndices[place - 1]]) !== secKey);
-
-            return (
-              <div
-                key={idx}
-                ref={isFirstOfSection ? (node) => { sectionRefs.current[secKey] = node; } : null}
-                style={{ ...styles.qCardSmall, background: bgColor, borderColor: borderColor, scrollMarginTop: isMobile ? '110px' : '20px', ...(isMobile ? styles.qCardSmallMobile : {}) }}
-                onClick={() => { setSelectedQIdx(idx); setShowExplanation(false); }}
-              >
-                <div style={styles.cardHeader}>
-                  <span style={styles.qNum}>Question {idx + 1} ({questions[idx].type})</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <button 
-                      onClick={(e) => handleSaveQuestion(e, questions[idx])}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.05rem', padding: '2px', opacity: isQuestionSaved ? 1 : 0.35, transition: '0.15s ease' }}
-                      title="Bookmark Question"
-                    >
-                      🔖
-                    </button>
-                    <span style={{ fontWeight: '800', color: isIncorrect ? '#ef4444' : '#22c55e' }}>
-                       {/* 🚨 FIXED TARGET MAPPING KEY FROM selectedQIdx TO NATIVE LOOP INDEX */}
-                       {questions[idx]?.type === 'Subjective' 
-                         ? `${(questions[idx].score_given || 0).toFixed(1)} / ${parseFloat(String(questions[idx].marks || '10')).toFixed(1)}`
-                         : (isIncorrect ? questions[idx].neg : (status === 'unattempted' ? '0.0' : questions[idx].marks))}
-                    </span>
-                  </div>
-                </div>
-                <p style={styles.qTruncated}><LatexText text={questions[idx].question} compactSpacing /></p>
-                <div style={styles.smallTime}>⏱️ Time Taken: {formatTime(timeTracker[idx])}</div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
       )}
-
-      {/* ================= SECTION 3a: RANKINGS — DESKTOP SIDE PANEL ================= */}
-      {/* Its own scroll container (sticky + capped height + overflowY), so
-          paging through Solutions never moves this list, and vice versa. */}
-      {!isMobile && isTestSeriesTest && (
-        <aside style={styles.rankingsPanelDesktop}>
-          {rankingsBox}
-        </aside>
-      )}
-
-      </div>
-
-      {/* ================= SECTION 3b: RANKINGS — MOBILE TAB (Test Series only) ================= */}
-      {isMobile && activeTab === 'rankings' && isTestSeriesTest && rankingsBox}
-
-      </div>
 
       {selectedQIdx !== null && questions[selectedQIdx] && (
-        <div style={{ ...styles.overlay, ...(isMobile ? styles.overlayMobile : {}) }}>
-          <div
-            style={{ ...styles.detailContainer, ...(isMobile ? styles.detailContainerMobile : {}) }}
-            onTouchStart={handleTouchStart}
-            onTouchEnd={handleTouchEnd}
-          >
-            <div style={{ ...styles.detailHeader, ...(isMobile ? styles.detailHeaderMobile : {}) }}>
-              <div style={{display:'flex', gap:'15px', alignItems:'center'}}>
-                <h3 style={{margin:0, fontSize: isMobile ? '1rem' : '1.17rem'}}>Q. {selectedQIdx + 1} Detailed Review</h3>
-                {!isMobile && <span style={styles.topicTag}>#EXAM_ANALYSIS</span>}
-              </div>
-              <button onClick={closeDetailedReview} style={styles.closeBtn}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                Close
-              </button>
-            </div>
-
-            {isMobile && (
-              <div style={styles.swipeHint}>← Swipe to navigate questions →</div>
-            )}
-
-            <div style={{ ...styles.detailBody, ...(isMobile ? styles.detailBodyMobile : {}) }}>
-               
-              <div style={{ ...styles.detailLeft, ...(isMobile ? styles.detailLeftMobile : {}) }}>
-                <div ref={detailScrollRef} style={{ ...styles.detailLeftScrollArea, ...(isMobile ? styles.detailLeftScrollAreaMobile : {}) }}>
-                  <div style={styles.metaRow}>
-                    <span style={styles.metaItem}>⏱️ <strong>Your Time:</strong> {formatTime(timeTracker[selectedQIdx])}</span>
-                    <span style={styles.metaItem}>📈 <strong>Score Given:</strong> {questions[selectedQIdx].type === 'Subjective' ? `${questions[selectedQIdx].score_given || 0} Marks` : ''}</span>
-                  </div>
-                  <p style={{...styles.detailText, fontSize: isMobile ? '0.95rem' : '1.05rem'}}><LatexText text={questions[selectedQIdx].question} compactSpacing /> </p>
-                  <QuestionFigure image={questions[selectedQIdx].image} />
-                   
-                  {questions[selectedQIdx].type === 'Objective' ? (
-                    <div style={{ ...styles.detailOptions, ...(hasOnlyFigures(questions[selectedQIdx].options) ? { gridTemplateColumns: '1fr 1fr', maxWidth: '560px', margin: '0 auto' } : {}) }}>
-                      {(questions[selectedQIdx].options || []).map((opt, oIdx) => {
-                        const correctAns = questions[selectedQIdx].correct !== undefined ? questions[selectedQIdx].correct : questions[selectedQIdx].correctOptionIndex;
-                        const isCorrect = oIdx === parseInt(correctAns);
-                        const isUserChoice = answers[selectedQIdx] !== undefined && oIdx === parseInt(answers[selectedQIdx]);
-                        
-                        let borderStyle = '1px solid #e2e8f0';
-                        let bgStyle = '#fff';
-                        if (isCorrect) {
-                          borderStyle = '2px solid #22c55e';
-                          bgStyle = '#f0fdf4';
-                        } else if (isUserChoice) {
-                          borderStyle = '2px solid #ef4444';
-                          bgStyle = '#fef2f2';
-                        }
-                        return (
-                          <div key={oIdx} style={{
-                            ...styles.detailOpt,
-                            ...(isMobile ? styles.detailOptMobile : {}),
-                            border: borderStyle,
-                            background: bgStyle
-                          }}>
-                            <span>{String.fromCharCode(64 + oIdx + 1)}. <OptionContent value={opt} label={String.fromCharCode(65 + oIdx)} compactSpacing /> </span>
-                            {isCorrect && isUserChoice && <span style={{ color: '#22c55e', fontWeight: 'bold' }}>✨ Correct Answer & Your Choice</span>}
-                            {isCorrect && !isUserChoice && <span style={{ color: '#16a34a', fontWeight: 'bold' }}>🎯 Correct Answer</span>}
-                            {isUserChoice && !isCorrect && <span style={{ color: '#ef4444', fontWeight: 'bold' }}>❌ Your Wrong Choice</span>}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                      <div style={styles.subAnalysis}>
-                        <div style={styles.subPreview}>
-                          <strong>Your Uploaded Answer Copy:</strong>
-                          {uploads[selectedQIdx] && uploads[selectedQIdx].length > 0 ? (
-                            <div style={styles.thumbGrid}>
-                              {uploads[selectedQIdx].map((file, fi) => (
-                                <div key={fi} style={{textAlign:'center', background:'#f8fafc', padding:'5px', borderRadius:'6px', border:'1px solid #e2e8f0'}}>
-                                  <span style={{fontSize:'0.7rem', fontWeight:'bold', display:'block', color:'#64748b', marginBottom:'4px'}}>{file.name || "Handwritten Sheet"}</span>
-                                  {file.path ? (
-                                    <button
-                                      onClick={() => handleViewUploadedImage(file.path)}
-                                      disabled={viewingImageFor === file.path}
-                                      style={{fontSize:'0.72rem', background:'#e0e7ff', color:'#4338ca', padding:'4px 8px', borderRadius:'4px', fontWeight:'bold', border:'none', cursor: viewingImageFor === file.path ? 'wait' : 'pointer'}}
-                                    >
-                                      {viewingImageFor === file.path ? "Loading..." : "🖼️ View Image"}
-                                    </button>
-                                  ) : (
-                                    <span style={{fontSize:'0.72rem', background:'#fee2e2', color:'#991b1b', padding:'4px 8px', borderRadius:'4px', fontWeight:'bold'}}>Upload unavailable</span>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          ) : <p style={{color:'#64748b', fontSize:'0.9rem', fontStyle:'italic'}}>{answers[selectedQIdx] || "No digital handwritten sheet snapshot uploaded."}</p>}
-                        </div>
-                      </div>
-
-                      <div style={{ background: '#f8fafc', padding: '20px', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
-                        <strong style={{ color: '#4f46e5', fontSize: '0.9rem', display: 'block', marginBottom: '12px' }}>
-                          📝 What You Covered (AI Point Summary):
-                        </strong>
-                        <ul style={{ paddingLeft: '20px', margin: 0, display: 'flex', flexDirection: 'column', gap: '8px', listStyleType: 'square' }}>
-                          {questions[selectedQIdx].ai_evaluation?.student_points ? (
-                            questions[selectedQIdx].ai_evaluation.student_points.map((point, pIdx) => (
-                              <li key={pIdx} style={{ fontSize: '0.92rem', color: '#334155', fontWeight: '600', lineHeight: '1.4' }}>
-                                {point}
-                              </li>
-                            ))
-                          ) : (
-                            <li style={{ fontSize: '0.92rem', color: '#64748b', fontStyle: 'italic' }}>
-                              You did not answer this question.
-                            </li>
-                          )}
-                        </ul>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* On mobile, AI explanation is stacked inline below the question
-                      instead of living in a separate side panel (see detailRight). */}
-                  {(showExplanation || isMobile) && (
-                    <div style={styles.inlineExplanationCard}>
-                      <strong style={{ color: '#6366f1', display: 'block', marginBottom: '6px', fontSize: '0.95rem' }}>
-                         {questions[selectedQIdx].type === 'Subjective' ? '🎯 How to improve:' : '💡 Explanation:'}
-                      </strong>
-                      <p style={{ margin: 0, fontSize: '0.92rem', color: '#334155', lineHeight: '1.5' }}>
-                        {questions[selectedQIdx].type === 'Subjective'
-                          ? <LatexText text={questions[selectedQIdx].ai_evaluation?.scope_of_improvement || "No recommendations generated."} />
-                          : <LatexText text={questions[selectedQIdx].explanation || "No explanation available."} />
-                        }
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                <div style={{ ...styles.detailFixedNavRow, ...(isMobile ? styles.detailFixedNavRowMobile : {}) }}>
-                  <button onClick={() => goToAdjacentQuestion(-1)} disabled={isFirstInFiltered} style={styles.navBtn}>
-                    {isMobile ? '◀' : 'Previous'}
-                  </button>
-                  {!isMobile && (
-                    <button onClick={() => setShowExplanation(!showExplanation)} style={{ ...styles.doubtBtn, background: showExplanation ? '#ef4444' : '#1e293b' }}>
-                      {showExplanation ? "📖 Hide Explanation" : "💡 Show Explanation"}
-                    </button>
-                  )}
-                  <button 
-                    onClick={(e) => handleSaveQuestion(e, questions[selectedQIdx])}
-                    disabled={!!savedStatus[questions[selectedQIdx].question]}
-                    style={{ ...styles.doubtBtn, background: savedStatus[questions[selectedQIdx].question] ? '#10b981' : '#6366f1', color: '#fff', border: 'none' }}
-                  >
-                    {savedStatus[questions[selectedQIdx].question] ? (isMobile ? "📁 Saved" : "📁 Question Saved") : (isMobile ? "🔖 Save" : "🔖 Save to Library")}
-                  </button>
-                  <button onClick={() => goToAdjacentQuestion(1)} disabled={isLastInFiltered} style={styles.navBtn}>
-                    {isMobile ? '▶' : 'Next'}
-                  </button>
-                </div>
-              </div>
-
-              {!isMobile && (
-                <div style={styles.detailRight}>
-                  <h4 style={styles.explanationTitle}>
-                    {questions[selectedQIdx].type === 'Subjective' ? '🎯 AI Feedback:' : '🧠 Explanation:'}
-                  </h4>
-                  <div style={styles.explanationText}>
-                   {questions[selectedQIdx].type === 'Subjective'
-                      ? <LatexText text={questions[selectedQIdx].ai_evaluation?.scope_of_improvement || "This answer was not checked."} />
-                      : <LatexText text={questions[selectedQIdx].explanation || "No explanation available."} />
-                    }
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <SolutionScreen {...forSolutions} title={shortTitle(title)} answers={answers} uploads={uploads} stats={questionStats}
+          current={selectedQIdx} onOpen={setSelectedQIdx} onClose={closeSolution}
+          isReported={i => reports.isReported(keyForReport(i))} onReport={reportQuestion}
+          onViewFile={handleViewUploadedImage} fileLoading={viewingImageFor} />
       )}
-    </div>
+      {reports.target && <ReportDialog target={reports.target} onClose={reports.close} onReported={reports.markReported} />}
+    </>
   );
 };
 
 const styles = {
   container: { padding: '30px', background: '#f8fafc', minHeight: '100vh', width: '100%', boxSizing: 'border-box' },
-  containerMobile: { padding: 0, overflowX: 'clip' }, // not 'hidden': that would stop the top line from sticking
+  phone: { position: 'fixed', inset: 0, zIndex: 40, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' },
 
   // ---------- TOP LINE ----------
-  topBar: { marginBottom: '24px' },
-  topBarMobile: { position: 'sticky', top: 0, zIndex: 20, background: '#fff', marginBottom: 0 },
   titleRow: { display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 },
-  titleRowMobile: { padding: '12px 14px 8px', gap: '8px' },
+  titleRowMobile: { padding: '12px 14px 8px', gap: '8px', flexShrink: 0 },
   backArrow: { display: 'flex', flexShrink: 0, padding: '8px', margin: '-4px 0 -4px -6px', background: 'none', border: 'none', color: '#1E293B', cursor: 'pointer' },
   testName: { margin: 0, color: '#1E293B', fontWeight: 800, lineHeight: 1.4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 },
-  tabBarMobile: { display: 'flex', borderBottom: '1px solid #E2E8F0' },
-  tabBtnMobile: { flex: 1, padding: '11px 4px 9px', fontFamily: 'inherit', borderTop: 'none', borderLeft: 'none', borderRight: 'none', borderBottom: '3px solid transparent', background: 'none', color: '#64748B', fontWeight: 600, fontSize: '0.88rem', cursor: 'pointer' },
-  tabBtnActiveMobile: { color: '#4F46E5', borderBottom: '3px solid #4F46E5', fontWeight: 700 },
+  tabBarMobile: { position: 'relative', display: 'flex', flexShrink: 0, borderBottom: '1px solid #E2E8F0' },
+  tabBtnMobile: { flex: 1, padding: '11px 4px 12px', fontFamily: 'inherit', border: 'none', background: 'none', color: '#64748B', fontWeight: 600, fontSize: '0.88rem', cursor: 'pointer' },
+  tabBtnActiveMobile: { color: '#4F46E5', fontWeight: 700 },
+  tabLine: { position: 'absolute', left: 0, bottom: 0, height: '3px', background: '#4F46E5' },
 
-  // ---------- RANKINGS ----------
-  // ---------- SECTION 2: SOLUTIONS ----------
-  solutionsSection: { background: '#fff', padding: '30px', borderRadius: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)', width: '100%', boxSizing: 'border-box' },
+  // ---------- LAPTOP: SOLUTIONS AND RANKINGS ----------
+  solutionsSection: { background: '#fff', padding: '26px', borderRadius: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)', boxSizing: 'border-box' },
+  solutionsSectionTitle: { margin: '0 0 16px 0', fontSize: '1.3rem', fontWeight: '900', color: '#1e293b' },
   splitRowDesktop: { display: 'flex', gap: '30px', alignItems: 'flex-start', width: '100%', boxSizing: 'border-box' },
-  rankingsPanelDesktop: { width: '340px', flexShrink: 0, boxSizing: 'border-box', position: 'sticky', top: '30px', maxHeight: 'calc(100vh - 60px)', overflowY: 'auto' },
-  solutionsSectionMobile: { padding: '12px', borderRadius: '12px' },
-
-  solutionsSectionTitle: { margin: '0 0 20px 0', fontSize: '1.3rem', fontWeight: '900', color: '#1e293b' },
-  solutionsSectionTitleMobile: { fontSize: '0.95rem', marginBottom: '10px' },
-
-  sectionNavBar: { display: 'flex', gap: '8px', marginBottom: '18px', width: '100%', boxSizing: 'border-box' },
-  sectionNavBtn: { background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', padding: '8px 16px', borderRadius: '20px', fontSize: '0.8rem', fontWeight: '800', cursor: 'pointer' },
-
-  filterBar: { display: 'flex', gap: '10px', marginBottom: '25px', width: '100%', boxSizing: 'border-box' },
-  filterBtn: { padding: '8px 18px', borderRadius: '20px', border: '1px solid #e2e8f0', background: '#fff', cursor: 'pointer', fontSize: '0.85rem' },
-  activeFilter: { padding: '8px 18px', borderRadius: '20px', border: 'none', background: '#6366f1', color: '#fff', fontWeight: 'bold', fontSize: '0.85rem' },
-
-  // Shared pattern for horizontally-scrolling rows on mobile (section nav, filter bar)
-  horizontalScrollMobile: { overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch', paddingBottom: '4px', marginBottom: '12px' },
-  noWrapMobile: { flexShrink: 0, whiteSpace: 'nowrap', padding: '6px 12px', fontSize: '0.72rem' },
-
-  listGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '15px', width: '100%', boxSizing: 'border-box' },
-  listGridMobile: { gridTemplateColumns: '1fr', gap: '8px' },
-
-  qCardSmall: { padding: '15px', borderRadius: '12px', border: '2px solid', cursor: 'pointer', transition: '0.3s', width: '100%', maxWidth: '520px', margin: '0 auto', boxSizing: 'border-box' },
-  qCardSmallMobile: { padding: '12px', borderRadius: '10px', maxWidth: '100%' },
-
-  cardHeader: { display: 'flex', justifyContent: 'space-between', marginBottom: '8px', gap: '8px' },
-  qNum: { fontWeight: '800', color: '#64748b', fontSize: '0.75rem' },
-  qTruncated: { fontSize: '0.8rem', fontWeight: '600', margin: '0 0 10px 0', height: '2.3em', lineHeight: '1.15em', overflow: 'hidden' },
-  smallTime: { fontSize: '0.7rem', color: '#94a3b8', fontWeight: '700' },
-
-  overlay: { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.9)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', boxSizing: 'border-box' },
-  overlayMobile: { padding: 0 },
-
-  detailContainer: { background: '#fff', width: '100%', maxWidth: '1100px', height: '85vh', borderRadius: '20px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxSizing: 'border-box' },
-  detailContainerMobile: { height: '100vh', maxHeight: '100vh', width: '100vw', maxWidth: '100vw', borderRadius: 0 },
-
-  detailHeader: { padding: '20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fcfdfe' },
-  detailHeaderMobile: { padding: '14px 16px' },
-
-  swipeHint: { textAlign: 'center', fontSize: '0.7rem', color: '#94a3b8', padding: '4px 0', background: '#fcfdfe', borderBottom: '1px solid #f1f5f9' },
-
-  topicTag: { fontSize: '0.7rem', background: '#e0e7ff', color: '#4338ca', padding: '4px 12px', borderRadius: '15px', fontWeight: 'bold' },
-  closeBtn: { background: '#F1EFFA', border: 'none', color: '#7065BA', fontSize: '0.85rem', fontWeight: '700', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '20px' },
-
-  detailBody: { display: 'flex', flex: 1, overflow: 'hidden' },
-  detailBodyMobile: { flexDirection: 'column' },
-
-  detailLeft: { flex: 1.2, display: 'flex', flexDirection: 'column', background: '#fff', borderRight: '1px solid #e2e8f0', overflow: 'hidden' },
-  detailLeftMobile: { flex: 1, borderRight: 'none', width: '100%' },
-
-  detailLeftScrollArea: { flex: 1, overflowY: 'auto', padding: '30px', boxSizing: 'border-box' },
-  detailLeftScrollAreaMobile: { padding: '16px' },
-
-  detailFixedNavRow: { padding: '20px 30px', background: '#fff', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '10px', flexShrink: 0, boxSizing: 'border-box' },
-  detailFixedNavRowMobile: { padding: '12px 14px', gap: '8px' },
-
-  detailRight: { flex: 0.8, padding: '30px', background: '#f8fafc', overflowY: 'auto' },
-  explanationTitle: { margin: '0 0 15px 0', color: '#1e293b', fontSize: '1.05rem', fontWeight: '800' },
-  explanationText: { color: '#475569', fontSize: '0.95rem', lineHeight: '1.6', fontWeight: '500' },
-
-  metaRow: { display: 'flex', gap: '20px', marginBottom: '20px', borderBottom: '1px solid #f1f5f9', paddingBottom: '15px', flexWrap: 'wrap' },
-  metaItem: { fontSize: '0.8rem', color: '#475569' },
-  detailText: { fontSize: '1.05rem', fontWeight: '600', marginBottom: '20px', lineHeight: '1.35' },
-
-  detailOptions: { display: 'grid', gap: '10px', boxSizing: 'border-box' },
-  detailOpt: { padding: '12px 14px', borderRadius: '10px', fontSize: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxSizing: 'border-box', maxWidth: '560px', margin: '0 auto', width: '100%' },
-  detailOptMobile: { padding: '10px 12px', flexDirection: 'column', alignItems: 'flex-start', gap: '5px', fontSize: '0.8rem', maxWidth: '100%' },
-
-  navBtn: { flex: 1, padding: '12px', borderRadius: '10px', border: '1px solid #e2e8f0', background: '#fff', fontWeight: 'bold', cursor: 'pointer' },
-  doubtBtn: { flex: 1.5, background: '#1e293b', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 'bold', cursor: 'pointer', transition: 'all 0.2s ease' },
-
-  subAnalysis: { background: '#fff', border: '1px solid #e2e8f0', padding: '20px', borderRadius: '12px', boxSizing: 'border-box' },
-  subPreview: { display: 'flex', flexDirection: 'column', gap: '10px' },
-  thumbGrid: { display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '10px' },
-  prevImg: { width: '80px', height: '100px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1' },
-  inlineExplanationCard: {
-    marginTop: '25px',
-    padding: '16px 20px',
-    background: '#f0f9ff',
-    borderRadius: '14px',
-    borderLeft: '5px solid #0284c7',
-    boxShadow: '0 4px 12px rgba(0,0,0,0.02)',
-    textAlign: 'left',
-    animation: 'fadeIn 0.2s ease',
-    boxSizing: 'border-box'
-  }
+  rankingsPanelDesktop: { width: '340px', flexShrink: 0, boxSizing: 'border-box', position: 'sticky', top: '30px', maxHeight: 'calc(100vh - 60px)', overflowY: 'auto' }
 };
 
 export default AnalysisPortal;

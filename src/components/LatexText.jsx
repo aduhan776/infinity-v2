@@ -1,7 +1,8 @@
 import React from 'react';
 import katex from 'katex';
 
-const LatexText = ({ text, compactSpacing = false }) => {
+// inline: runs on inside a line of text (short preview in a list).
+const LatexText = ({ text, compactSpacing = false, inline = false }) => {
   if (!text) return null;
 
   // 🧹 Optional: collapse 2+ consecutive blank lines down to one. Some
@@ -9,13 +10,13 @@ const LatexText = ({ text, compactSpacing = false }) => {
   // come with extra blank lines between each, which — combined with
   // `pre-wrap` below — renders as very tall gaps. Only applied where the
   // caller opts in, so normal question rendering elsewhere is untouched.
-  const normalizedText = compactSpacing ? text.replace(/\n{2,}/g, '\n\n') : text;
+  const normalizedText = inline ? text.replace(/\s*\n\s*/g, ' ') : compactSpacing ? text.replace(/\n{2,}/g, '\n\n') : text;
 
   // 🚨 ROBUST MATCHING BOUNDARY: Strict paired expressions filtering pattern prevents currency line crashes
   const tokens = normalizedText.split(/(\$[^\$]+\$)/g);
 
   return (
-    <span style={{ whiteSpace: 'pre-wrap', display: 'inline-block', width: '100%' }}>
+    <span style={inline ? undefined : { whiteSpace: 'pre-wrap', display: 'inline-block', width: '100%' }}>
       {tokens.map((token, index) => {
         if (token.startsWith('$') && token.endsWith('$') && token.length > 2) {
           const rawMathExpression = token.slice(1, -1); // Extract inner syntax cleanly
@@ -45,4 +46,5 @@ const LatexText = ({ text, compactSpacing = false }) => {
   );
 };
 
-export default LatexText;
+// memo: the clock of a test draws the page again every second, formulas are slow.
+export default React.memo(LatexText);

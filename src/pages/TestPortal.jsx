@@ -20,6 +20,7 @@ import Icon from '../components/Icon';
 import QuestionPalette from '../components/QuestionPalette';
 import TestBox from '../components/TestBox';
 import TestIntro from '../components/TestIntro';
+import SwipePager from '../components/SwipePager';
 
 // --- 📱 MOBILE BREAKPOINT DETECTION ---
 const useIsMobile = (breakpoint = 768) => {
@@ -296,8 +297,6 @@ const TestPortal = ({ testData, onExit }) => {
   const [showDrawer, setShowDrawer] = useState(false);
   const [toastMsg, setToastMsg] = useState(null);
   const toastTimerRef = useRef(null);
-  const touchStartXRef = useRef(null);
-  const touchStartYRef = useRef(null);
 
   const showToast = (msg) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -969,26 +968,6 @@ const TestPortal = ({ testData, onExit }) => {
     setAnswers({ ...answers, [currentQ]: answers[currentQ] === idx ? null : idx });
   };
 
-  // --- 👉 SWIPE NAVIGATION (mobile) — swipe left for next, right for previous ---
-  const SWIPE_THRESHOLD = 55;
-  const handleTouchStart = (e) => {
-    touchStartXRef.current = e.touches[0].clientX;
-    touchStartYRef.current = e.touches[0].clientY;
-  };
-  const handleTouchEnd = (e) => {
-    if (touchStartXRef.current === null) return;
-    const deltaX = e.changedTouches[0].clientX - touchStartXRef.current;
-    const deltaY = e.changedTouches[0].clientY - touchStartYRef.current;
-    touchStartXRef.current = null;
-    // Ignore mostly-vertical swipes (those are just scrolling the question content)
-    if (Math.abs(deltaX) < SWIPE_THRESHOLD || Math.abs(deltaX) < Math.abs(deltaY)) return;
-    if (deltaX < 0) {
-      handleNextNavigation();
-    } else {
-      handlePrevNavigation();
-    }
-  };
-
   const handlePrevNavigation = () => {
     if (currentQ > 0) {
       if (isSectionalTimed && questions[currentQ - 1] && questions[currentQ - 1].sectionIndex !== currentSectionIdx) return;
@@ -1137,6 +1116,60 @@ const TestPortal = ({ testData, onExit }) => {
     );
   }
 
+  // One question with its options or its answer field. On phones the neighbours
+  // are drawn too; only the current one can be used.
+  const renderQuestion = (i, isCurrent) => {
+    const q = questions[i];
+    return (
+      <div style={{...styles.qInnerFrame, ...(isMobile ? styles.qInnerFrameMobile : {})}}>
+        <p style={{...styles.qText, ...(isMobile ? styles.qTextMobile : {})}}><LatexText text={q.question} compactSpacing="half" /></p>
+        <QuestionFigure image={q.image} style={{ margin: isMobile ? '-4px 0 16px' : '-6px 0 20px' }} />
+        {q.type === 'Objective' ? (
+          <div style={{ ...styles.optionsGrid, ...(hasOnlyFigures(q.options) ? { gridTemplateColumns: '1fr 1fr' } : {}) }}>
+            {(q.options || []).map((opt, idx) => (
+              <div key={idx} style={{...styles.optCard, ...(isMobile ? styles.optCardMobile : {}), border: answers[i] === idx ? '2px solid #6366f1' : '1px solid #e2e8f0', background: answers[i] === idx ? '#f5f7ff' : '#fff'} } onClick={() => handleOptionSelect(idx)}>
+                <span style={{...styles.optLabel, background: answers[i] === idx ? '#6366f1' : '#f1f5f9', color: answers[i] === idx ? '#fff' : '#1e293b'}}>{String.fromCharCode(65 + idx)}</span>
+                <OptionContent value={opt} label={String.fromCharCode(65 + idx)} compactSpacing="half" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={styles.subjectiveFrame}>
+            <div style={styles.uploadSectionTop}>
+              <div style={styles.uploadActions}>
+                <div style={{flex: 1}}>
+                  <p style={styles.sectionTitle}>Handwritten Attachments (Photo/PDF)</p>
+                  <button onClick={() => fileInputRef.current.click()} style={styles.uploadBtn}>Upload Media File</button>
+                  {isCurrent && <input type="file" ref={fileInputRef} multiple accept="image/*, .pdf" style={{display:'none'}} onChange={handleFileUpload} />}
+                </div>
+                {!isMobile && (
+                  <div style={{ ...styles.qrContainer, cursor: 'pointer', opacity: qrLoading ? 0.6 : 1 }} onClick={qrLoading ? undefined : openQrWindow}>
+                    <div style={styles.qrBox}>
+                      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2">
+                        <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" />
+                        <line x1="14" y1="14" x2="14" y2="17" /><line x1="17" y1="14" x2="21" y2="14" /><line x1="17" y1="18" x2="17" y2="21" /><line x1="20" y1="17" x2="21" y2="21" />
+                      </svg>
+                    </div>
+                    <div style={styles.qrText}>{qrLoading ? 'Opening...' : <>Scan to upload<br/>from phone</>}</div>
+                  </div>
+                )}
+              </div>
+              <div style={styles.previewStrip}>
+                {(uploads[i] || []).map((file, fIdx) => (
+                  <div key={fIdx} style={styles.thumbWindow} onClick={() => setSelectedPreview(file)}>
+                    <button style={styles.delBtn} onClick={(e) => { e.stopPropagation(); handleFileUploadReset(fIdx); }} aria-label="Remove this file"><Icon name="close" size={12} /></button>
+                    {file.type.includes('image') ? <img src={file.url} style={styles.thumbImg} alt="Thumbnail"/> : <div style={styles.pdfIcon}>PDF</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <textarea style={styles.textArea} placeholder="Type your answer here..." value={answers[i] || ""} onChange={(e) => setAnswers({ ...answers, [i]: e.target.value })} />
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const question = questions[currentQ];
   const marks = question ? marksOfQuestion(question) : null;
   const isMarked = markedForReview.includes(currentQ);
@@ -1212,60 +1245,18 @@ const TestPortal = ({ testData, onExit }) => {
             {renderReportButton()}
           </div>
 
-          <div style={{...styles.qContentScroll, ...(isMobile ? {paddingBottom:'80px'} : {})}} onTouchStart={isMobile ? handleTouchStart : undefined} onTouchEnd={isMobile ? handleTouchEnd : undefined}>
-            {questions[currentQ] ? (
-              <div style={{...styles.qInnerFrame, ...(isMobile ? styles.qInnerFrameMobile : {})}}>
-                <p style={{...styles.qText, ...(isMobile ? styles.qTextMobile : {})}}><LatexText text={questions[currentQ].question} compactSpacing="half" /></p>
-                <QuestionFigure image={questions[currentQ].image} style={{ margin: isMobile ? '-4px 0 16px' : '-6px 0 20px' }} />
-                {questions[currentQ].type === 'Objective' ? (
-                  <div style={{ ...styles.optionsGrid, ...(hasOnlyFigures(questions[currentQ].options) ? { gridTemplateColumns: '1fr 1fr' } : {}) }}>
-                    {(questions[currentQ].options || []).map((opt, idx) => (
-                      <div key={idx} style={{...styles.optCard, ...(isMobile ? styles.optCardMobile : {}), border: answers[currentQ] === idx ? '2px solid #6366f1' : '1px solid #e2e8f0', background: answers[currentQ] === idx ? '#f5f7ff' : '#fff'} } onClick={() => handleOptionSelect(idx)}>
-                        <span style={{...styles.optLabel, background: answers[currentQ] === idx ? '#6366f1' : '#f1f5f9', color: answers[currentQ] === idx ? '#fff' : '#1e293b'}}>{String.fromCharCode(65 + idx)}</span>
-                        <OptionContent value={opt} label={String.fromCharCode(65 + idx)} compactSpacing="half" />
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div style={styles.subjectiveFrame}>
-                    <div style={styles.uploadSectionTop}>
-                      <div style={styles.uploadActions}>
-                        <div style={{flex: 1}}>
-                          <p style={styles.sectionTitle}>Handwritten Attachments (Photo/PDF)</p>
-                          <button onClick={() => fileInputRef.current.click()} style={styles.uploadBtn}>Upload Media File</button>
-                          <input type="file" ref={fileInputRef} multiple accept="image/*, .pdf" style={{display:'none'}} onChange={handleFileUpload} />
-                        </div>
-                        {!isMobile && (
-                          <div style={{ ...styles.qrContainer, cursor: 'pointer', opacity: qrLoading ? 0.6 : 1 }} onClick={qrLoading ? undefined : openQrWindow}>
-                            <div style={styles.qrBox}>
-                              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#475569" strokeWidth="2">
-                                <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" />
-                                <line x1="14" y1="14" x2="14" y2="17" /><line x1="17" y1="14" x2="21" y2="14" /><line x1="17" y1="18" x2="17" y2="21" /><line x1="20" y1="17" x2="21" y2="21" />
-                              </svg>
-                            </div>
-                            <div style={styles.qrText}>{qrLoading ? 'Opening...' : <>Scan to upload<br/>from phone</>}</div>
-                          </div>
-                        )}
-                      </div>
-                      <div style={styles.previewStrip}>
-                        {(uploads[currentQ] || []).map((file, fIdx) => (
-                          <div key={fIdx} style={styles.thumbWindow} onClick={() => setSelectedPreview(file)}>
-                            <button style={styles.delBtn} onClick={(e) => { e.stopPropagation(); handleFileUploadReset(fIdx); }} aria-label="Remove this file"><Icon name="close" size={12} /></button>
-                            {file.type.includes('image') ? <img src={file.url} style={styles.thumbImg} alt="Thumbnail"/> : <div style={styles.pdfIcon}>PDF</div>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <textarea style={styles.textArea} placeholder="Type your answer here..." value={answers[currentQ] || ""} onChange={(e) => setAnswers({ ...answers, [currentQ]: e.target.value })} />
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div style={{padding: '50px', textAlign: 'center', color: '#64748b', fontSize: '1.1rem', fontWeight: '600'}}>
-                Loading the question...
-              </div>
-            )}
-          </div>
+          {/* Phones: the question follows the finger, the next one comes in beside it.
+              In a paper with sectional timing only inside the section. */}
+          {!question ? (
+            <div style={{padding: '50px', textAlign: 'center', color: '#64748b', fontSize: '1.1rem', fontWeight: '600'}}>
+              Loading the question...
+            </div>
+          ) : isMobile ? (
+            <SwipePager index={currentQ} count={questions.length} renderPage={renderQuestion} onChange={setCurrentQ}
+              canOpen={i => !isSectionalTimed || questions[i].sectionIndex === currentSectionIdx} pageStyle={{ paddingBottom: '80px' }} />
+          ) : (
+            <div style={styles.qContentScroll}>{renderQuestion(currentQ, true)}</div>
+          )}
 
           {!isMobile && (
             <div style={styles.actionBar}>

@@ -20,7 +20,7 @@ export const correctOptionOf = (q) => {
 
 // 'correct' | 'incorrect' | 'written' | 'unmarked' | 'unattempted'
 // unmarked = answered, but the question has no answer key.
-function kindOf(q, answer, files) {
+export function kindOf(q, answer, files) {
   const answered = isFilled(answer) || files?.length > 0;
   if (!answered) return 'unattempted';
   if (q.type === 'Subjective') return 'written';
