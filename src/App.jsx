@@ -312,10 +312,18 @@ function AppShell() {
     // (attemptId) so a reload can resolve its own data instead of relying
     // on in-memory testResults (which used to fall back to rendering
     // Dashboard's content inside the sidebar-less Analysis Portal shell).
-    // replace, not push — same reasoning as before: don't leave
-    // /test-portal/:id sitting in history for a finished test.
+    // push, not replace: this is opened from the Library or a test series, and
+    // Back must lead back there. (A finished test goes through
+    // finishTestHandler, which does replace the test screen.)
     const attemptId = oldReport?.attemptId || oldReport?.id || ('attempt_' + Date.now());
-    navigate('/analysis-portal/' + encodeURIComponent(attemptId), { replace: true });
+    navigate('/analysis-portal/' + encodeURIComponent(attemptId));
+  };
+
+  // The arrow on the analysis page does what Back does. Opened by a link there is
+  // no page before it in the app, so it leads to the Dashboard.
+  const leaveAnalysis = () => {
+    if (window.history.state?.idx > 0) navigate(-1);
+    else navigate('/dashboard', { replace: true });
   };
 
   const finishTestHandler = (finalReport) => {
@@ -485,6 +493,11 @@ function AppShell() {
             min-width: 0 !important;
             max-width: 100vw !important;
             overflow-x: hidden !important;
+          }
+          /* the analysis page goes from edge to edge and has no tab bar below it */
+          .content-view.analysis-view {
+            padding: 0 !important;
+            background-color: #f8fafc !important;
           }
           .main-content {
             padding-bottom: 0 !important;
@@ -705,7 +718,7 @@ function AppShell() {
         </aside>
       )}
 
-      <main className="main-content" style={{ padding: (isTestActive || isAnalysisPortalActive) ? '0' : '20px' }}>
+      <main className="main-content" style={{ padding: (isTestActive || isAnalysisPortalActive) ? '0' : '20px', ...(isAnalysisPortalActive ? { minWidth: 0 } : {}) }}>
         {!isTestActive && !isAnalysisPortalActive && activeTab === 'dashboard' && (
           <header className="top-bar" style={{ display: 'flex', alignItems: 'center', gap: '20px', background: 'none', border: 'none', boxShadow: 'none' }}>
             {isMobile && (
@@ -745,7 +758,7 @@ function AppShell() {
           </header>
         )}
 
-        <section className="content-view" style={{ height: (isTestActive || isAnalysisPortalActive) ? '100vh' : 'auto' }}>
+        <section className={`content-view${isAnalysisPortalActive ? ' analysis-view' : ''}`} style={{ height: (isTestActive || isAnalysisPortalActive) ? '100vh' : 'auto' }}>
           <Routes>
             <Route path="/" element={
               <Dashboard setActiveTab={setActiveTab} setTestSeriesFolder={setTestSeriesFolder} onStartTest={startTestHandler} />
@@ -780,7 +793,7 @@ function AppShell() {
                 :attemptId when testResults isn't in memory (e.g. after a
                 reload) — so it always renders, no longer gated on testResults. */}
             <Route path="/analysis-portal/:attemptId" element={
-              <AnalysisPortal results={testResults} onBackToDashboard={() => navigate('/dashboard', { replace: true })} />
+              <AnalysisPortal results={testResults} onBack={leaveAnalysis} />
             } />
             {/* 🛡️ GATEWAY GUARD: Double checking admin permissions before rendering component */}
             <Route path="/custom-builder" element={

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
@@ -7,12 +7,13 @@ import { hasOnlyFigures } from '../utils/figures';
 import LatexText from '../components/LatexText'; 
 import { isPreviewTest, loadAttempt } from '../utils/attempts';
 import useBackClose from '../hooks/useBackClose';
+import TestSummary from '../components/TestSummary';
+import { resultStats, sectionKeyOf, shortTitle } from '../utils/resultStats';
 
-// 🚨 SECTION FIELD KEY — change this in ONE place if your question objects
-// use a different key name (e.g. 'sectionName', 'topic') instead of 'section'.
-const SECTION_KEY = 'section';
+const NO_QUESTIONS = [];
+const NOTHING = {};
 
-const AnalysisPortal = ({ results, onBackToDashboard }) => {
+const AnalysisPortal = ({ results, onBack }) => {
   // 🧭 WHERE THE RESULT COMES FROM
   // Right after a submit the full report arrives as a prop. In every other case
   // (Library, "Detailed Review", reload, another device) there is only the id
@@ -111,17 +112,15 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
 
   // --- DATA EXTRACTION ---
   const { 
-    questions = [], 
-    answers = {}, 
-    uploads = {}, 
+    questions = NO_QUESTIONS, 
+    answers = NOTHING, 
+    uploads = NOTHING, 
     timeLeft = 0, 
     timeTracker = {}, 
     title = "Test Results", 
     id 
   } = resolvedResults || {};
 
-  const totalQ = questions ? questions.length : 0;
-  
   // The score and accuracy are the saved ones, the same numbers as in the
   // Library and the ranking. They are not calculated again on this page.
   const totalScore = parseFloat(resolvedResults?.score) || 0;
@@ -130,28 +129,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
   // A question whose answer key is missing (null) counts neither as right nor as wrong.
   const hasKey = (q) => (q?.correct ?? q?.correctOptionIndex ?? null) !== null;
 
-  const objectiveIndices = questions ? questions.map((q, i) => q.type === 'Objective' ? i : -1).filter(i => i !== -1) : [];
-  
-  const correctCount = objectiveIndices.filter(idx => {
-    const q = questions[idx];
-    if (!q) return false;
-    const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-    return answers[idx] !== undefined && parseInt(answers[idx]) === parseInt(correctAns);
-  }).length;
-  
-  const incorrectCount = objectiveIndices.filter(idx => {
-    const q = questions[idx];
-    if (!q) return false;
-    const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-    return hasKey(q) && answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns);
-  }).length;
-
-  const attemptedCount = questions ? questions.filter((_, i) => {
-    const hasAns = answers[i] !== undefined && answers[i] !== null && answers[i] !== "";
-    const hasUp = uploads[i] && uploads[i].length > 0;
-    return hasAns || hasUp;
-  }).length : 0;
-  const unattemptedCount = totalQ - attemptedCount;
+  const stats = useMemo(() => resultStats(questions, answers, uploads), [questions, answers, uploads]);
 
   // --- 🏆 RANKINGS (Test Series only) ---
   // AI Labs tests are single-student generated papers — no shared leaderboard
@@ -181,7 +159,7 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
         const json = await res.json();
         if (cancelled) return;
         if (json.success) {
-          setRankings({ top10: json.top10 || [], yourRank: json.yourRank || null });
+          setRankings({ top10: json.top10 || [], yourRank: json.yourRank || null, average: json.average ?? null, highest: json.highest ?? null });
         } else {
           setRankingsError(json.error || "Could not load rankings for this test.");
         }
@@ -194,23 +172,6 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     })();
     return () => { cancelled = true; };
   }, [id, isTestSeriesTest]);
-
-  // 🏆 The Rank stat card only exists once this student actually has a
-  // placing on record: Test Series test, rankings resolved, and a yourRank
-  // object present. AI Labs tests, an in-flight or failed fetch, and a
-  // never-attempted test all fall through to the plain 5-card grid.
-  const showRankCard = isTestSeriesTest && !!(rankings && rankings.yourRank);
-
-  const totalNegativePenalty = objectiveIndices.reduce((sum, idx) => {
-    const q = questions[idx];
-    if (!q) return sum;
-    const correctAns = q.correct !== undefined ? q.correct : q.correctOptionIndex;
-    if (hasKey(q) && answers[idx] !== undefined && answers[idx] !== null && answers[idx] !== "" && parseInt(answers[idx]) !== parseInt(correctAns)) {
-      const penalty = parseFloat(String(q.neg || '-0.66').replace('+', ''));
-      return sum + (penalty < 0 ? Math.abs(penalty) : penalty);
-    }
-    return sum;
-  }, 0);
 
   const handleSaveQuestion = async (e, q) => {
     if (e) e.stopPropagation(); 
@@ -274,20 +235,26 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     return true;
   }) : [];
 
-  // --- 🗂️ SECTION LIST (derived from questions[].section) ---
-  // Preserves first-seen order of sections instead of alphabetical sort.
-  const sectionList = [];
-  questions.forEach(q => {
-    const secName = q && q[SECTION_KEY] ? q[SECTION_KEY] : null;
-    if (secName && !sectionList.includes(secName)) sectionList.push(secName);
-  });
-  const hasSections = sectionList.length > 1;
+  const hasSections = stats.sections.length > 1;
 
-  const scrollToSection = (secName) => {
-    const node = sectionRefs.current[secName];
-    if (node && node.scrollIntoView) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  // From a circle of the Test Analysis tab: the solutions of that section. The
+  // list may be hidden or filtered at that moment, so it is scrolled to after
+  // the next drawing.
+  const [sectionToShow, setSectionToShow] = useState(null);
+  const openSection = (key) => {
+    setActiveTab('solutions');
+    setActiveFilter('all');
+    setSectionToShow({ key });
+  };
+  useEffect(() => {
+    if (sectionToShow) sectionRefs.current[sectionToShow.key]?.scrollIntoView({ block: 'start', behavior: isMobile ? 'auto' : 'smooth' });
+  }, [sectionToShow]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Another tab starts at its top, not where the last one was scrolled to.
+  const pageRef = useRef(null);
+  const openTab = (tab) => {
+    setActiveTab(tab);
+    if (tab !== activeTab) pageRef.current?.scrollIntoView({ block: 'start' });
   };
 
   // --- 👉👈 SWIPE NAVIGATION (mobile touch only) ---
@@ -359,9 +326,9 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
     const currentIdx = tabOrder.indexOf(activeTab);
     if (currentIdx === -1) return;
     if (deltaX < -SWIPE_THRESHOLD && currentIdx < tabOrder.length - 1) {
-      setActiveTab(tabOrder[currentIdx + 1]); // swipe left → next tab
+      openTab(tabOrder[currentIdx + 1]); // swipe left → next tab
     } else if (deltaX > SWIPE_THRESHOLD && currentIdx > 0) {
-      setActiveTab(tabOrder[currentIdx - 1]); // swipe right → previous tab
+      openTab(tabOrder[currentIdx - 1]); // swipe right → previous tab
     }
   };
 
@@ -429,119 +396,57 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
         <p style={{ fontSize: '1rem', color: '#dc2626', fontWeight: '700' }}>Couldn't load this attempt</p>
         <p style={{ fontSize: '0.85rem', color: '#64748b', maxWidth: '360px' }}>{resolveError}</p>
         <button
-          onClick={onBackToDashboard}
+          onClick={onBack}
           style={{ marginTop: '8px', padding: '10px 20px', borderRadius: '10px', border: 'none', background: '#1e293b', color: '#fff', fontWeight: '700', fontSize: '0.85rem', cursor: 'pointer' }}
         >
-          Back to Dashboard
+          Go back
         </button>
       </div>
     );
   }
 
   return (
-    <div style={{ ...styles.container, ...(isMobile ? styles.containerMobile : {}) }}>
+    <div ref={pageRef} style={{ ...styles.container, ...(isMobile ? styles.containerMobile : {}) }}>
 
-      {/* ================= TOP HEADER (title, subtitle, back button) — always visible on mobile, above tabs ================= */}
-      {isMobile && (
-        <div style={styles.topHeaderMobile}>
-          <h1 style={{margin:0, color:'#1e293b', fontSize:'1.15rem', wordBreak:'break-word'}}>Test Results: {title}</h1>
-          <p style={{color:'#64748b', margin:'5px 0 0 0', fontSize:'0.8rem'}}>Here's your final analysis report:</p>
-          <button onClick={onBackToDashboard} style={{ ...styles.homeBtn, ...styles.homeBtnMobile, marginTop: '10px' }}>Back to Dashboard</button>
-        </div>
-      )}
-
-      {/* ================= MOBILE-ONLY TAB BAR ================= */}
-      {isMobile && (
-        <div style={styles.tabBarMobile}>
-          <button
-            onClick={() => setActiveTab('analysis')}
-            style={{ ...styles.tabBtnMobile, ...(activeTab === 'analysis' ? styles.tabBtnActiveMobile : {}) }}
-          >
-            Test Analysis
+      {/* ================= TOP LINE: back arrow + name of the test; on phones the tabs too ================= */}
+      <div style={{ ...styles.topBar, ...(isMobile ? styles.topBarMobile : {}) }}>
+        <div style={{ ...styles.titleRow, ...(isMobile ? styles.titleRowMobile : {}) }}>
+          <button type="button" onClick={onBack} aria-label="Back" style={styles.backArrow}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 12H4M10.5 5.5 4 12l6.5 6.5" /></svg>
           </button>
-          <button
-            onClick={() => setActiveTab('solutions')}
-            style={{ ...styles.tabBtnMobile, ...(activeTab === 'solutions' ? styles.tabBtnActiveMobile : {}) }}
-          >
-            Solutions
-          </button>
-          {/* 🏆 Rankings — Test Series only; AI Labs papers have no leaderboard. */}
-          {isTestSeriesTest && (
-            <button
-              onClick={() => setActiveTab('rankings')}
-              style={{ ...styles.tabBtnMobile, ...(activeTab === 'rankings' ? styles.tabBtnActiveMobile : {}) }}
-            >
-              Rankings
-            </button>
-          )}
+          <h1 title={shortTitle(title)} style={{ ...styles.testName, fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{shortTitle(title)}</h1>
         </div>
-      )}
+        {isMobile && (
+          <div style={styles.tabBarMobile}>
+            {[['analysis', 'Test Analysis'], ['solutions', 'Solutions'], ...(isTestSeriesTest ? [['rankings', 'Rankings']] : [])].map(([tab, name]) => (
+              <button key={tab} type="button" onClick={() => openTab(tab)} aria-pressed={activeTab === tab}
+                style={{ ...styles.tabBtnMobile, ...(activeTab === tab ? styles.tabBtnActiveMobile : {}) }}>
+                {name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div
-        style={isMobile ? { width: '100%' } : { display: 'contents' }}
+        style={isMobile ? { width: '100%', minHeight: 'calc(100vh - 110px)', padding: '12px', boxSizing: 'border-box' } : { display: 'contents' }}
         onTouchStart={isMobile ? handleTabTouchStart : undefined}
         onTouchEnd={isMobile ? handleTabTouchEnd : undefined}
       >
 
-      {/* ================= SECTION 1: TEST SUMMARY ================= */}
-      {(!isMobile || activeTab === 'analysis') && (
-      <div style={{ ...styles.summaryHeader, ...(isMobile ? styles.summaryHeaderMobile : {}) }}>
-        {/* On desktop, title/subtitle/back-button live here (unchanged layout).
-            On mobile, this same block is rendered once above the tabs instead —
-            see topHeaderMobile above — so it doesn't disappear when switching tabs. */}
-        {!isMobile && (
-        <div style={styles.summaryHeaderMain}>
-           <div>
-             <h1 style={{margin:0, color:'#1e293b', fontSize:'1.5rem'}}>Test Results: {title}</h1>
-             <p style={{color:'#64748b', margin:'5px 0 0 0', fontSize:'1rem'}}>Here's your final analysis report:</p>
-           </div>
-           <button onClick={onBackToDashboard} style={styles.homeBtn}>Back to Dashboard</button>
-        </div>
-        )}
-
-        {/* Stat cards — compact 2-per-row grid on mobile, 5-across row on desktop */}
-        {/* Desktop columns track the card count so the row stays evenly filled:
-            6 across with the Rank card, the original 5 across without it. */}
-        <div style={{ ...styles.mainStatsGrid, ...(isMobile ? styles.mainStatsGridMobile : {}), ...(!isMobile && showRankCard ? { gridTemplateColumns: 'repeat(6, 1fr)' } : {}) }}>
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>FINAL SCORE</span>
-             <span style={{...styles.mainStatValue, color:'#6366f1', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{totalScore.toFixed(2)}</span>
-          </div>
-          {showRankCard && (
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>RANK (1ST ATTEMPT)</span>
-             <span style={{...styles.mainStatValue, color:'#f59e0b', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{rankings.yourRank.rank}/{rankings.yourRank.total_students}</span>
-          </div>
-          )}
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>ACCURACY</span>
-             <span style={{...styles.mainStatValue, color:'#22c55e', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{accuracy}%</span>
-          </div>
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>CORRECT (MCQ)</span>
-             <span style={{...styles.mainStatValue, color:'#22c55e', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{correctCount}</span>
-          </div>
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? styles.mainStatCardMobile : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>INCORRECT (MCQ)</span>
-             <span style={{...styles.mainStatValue, color:'#ef4444', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{incorrectCount}</span>
-          </div>
-          {/* With the Rank card present the mobile grid holds 6 cards — three
-              clean rows of two — so this one no longer needs to span the row
-              to avoid being orphaned. Without it, the original 5-card layout
-              (and this full-width last row) is preserved exactly. */}
-          <div style={{ ...styles.mainStatCard, ...(isMobile ? (showRankCard ? styles.mainStatCardMobile : styles.mainStatCardFullRowMobile) : {}) }}>
-             <span style={{...styles.mainStatLabel, ...(isMobile ? styles.mainStatLabelMobile : {})}}>UNATTEMPTED</span>
-             <span style={{...styles.mainStatValue, color:'#94a3b8', fontSize: isMobile ? '1.1rem' : '1.5rem'}}>{unattemptedCount}</span>
-          </div>
-        </div>
-
-        <div style={{ ...styles.topicSection, ...(isMobile ? styles.topicSectionMobile : {}) }}>
-          <div style={{...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {})}}>Total Questions: {totalQ}</div>
-          <div style={{...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {})}}>Negative Marks Penalty: {totalNegativePenalty.toFixed(2)}</div>
-          <div style={{...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {})}}>Time Remaining: {formatTime(timeLeft)}</div>
-        </div>
+      {/* ================= SECTION 1: TEST ANALYSIS =================
+          Stays mounted on the other tabs, so the liquid fills only once. */}
+      <div style={{ display: isMobile && activeTab !== 'analysis' ? 'none' : 'block', marginBottom: isMobile ? 0 : '30px' }}>
+        <TestSummary
+          stats={stats}
+          score={totalScore}
+          accuracy={accuracy}
+          timeLeft={formatTime(timeLeft)}
+          rankings={isTestSeriesTest ? rankings : null}
+          isMobile={isMobile}
+          onOpenSection={openSection}
+        />
       </div>
-      )}
 
       {/* 🖥️ On desktop, Solutions and Rankings sit side by side in a flex row.
           Everywhere else (mobile, or an AI Labs test with no leaderboard) this
@@ -557,13 +462,13 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
         {/* Section nav — only shown for multi-section papers */}
         {hasSections && (
           <div style={{ ...styles.sectionNavBar, ...(isMobile ? styles.horizontalScrollMobile : {}) }}>
-            {sectionList.map(secName => (
+            {stats.sections.map(sec => (
               <button
-                key={secName}
-                onClick={() => scrollToSection(secName)}
+                key={sec.key}
+                onClick={() => openSection(sec.key)}
                 style={{ ...styles.sectionNavBtn, ...(isMobile ? styles.noWrapMobile : {}) }}
               >
-                {secName}
+                {sec.name}
               </button>
             ))}
           </div>
@@ -583,24 +488,24 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
         </div>
 
         <div style={{ ...styles.listGrid, ...(isMobile ? styles.listGridMobile : {}) }}>
-          {filteredIndices.map(idx => {
+          {filteredIndices.map((idx, place) => {
             if (!questions[idx]) return null;
             const status = getQStatus(idx);
             const isIncorrect = status === 'incorrect';
             const bgColor = status === 'correct' ? '#f0fdf4' : isIncorrect ? '#fef2f2' : '#fff';
             const borderColor = status === 'correct' ? '#22c55e' : isIncorrect ? '#ef4444' : '#e2e8f0';
             const isQuestionSaved = !!savedStatus[questions[idx].question];
-            const secName = questions[idx][SECTION_KEY];
+            const secKey = sectionKeyOf(questions[idx]);
 
             // Attach a ref to the first card of each new section, so the
             // section nav bar can scroll to it.
-            const isFirstOfSection = hasSections && secName && questions[idx - 1]?.[SECTION_KEY] !== secName;
+            const isFirstOfSection = hasSections && secKey !== null && (place === 0 || sectionKeyOf(questions[filteredIndices[place - 1]]) !== secKey);
 
             return (
               <div
                 key={idx}
-                ref={isFirstOfSection ? (node) => { sectionRefs.current[secName] = node; } : null}
-                style={{ ...styles.qCardSmall, background: bgColor, borderColor: borderColor, ...(isMobile ? styles.qCardSmallMobile : {}) }}
+                ref={isFirstOfSection ? (node) => { sectionRefs.current[secKey] = node; } : null}
+                style={{ ...styles.qCardSmall, background: bgColor, borderColor: borderColor, scrollMarginTop: isMobile ? '110px' : '20px', ...(isMobile ? styles.qCardSmallMobile : {}) }}
                 onClick={() => { setSelectedQIdx(idx); setShowExplanation(false); }}
               >
                 <div style={styles.cardHeader}>
@@ -827,70 +732,20 @@ const AnalysisPortal = ({ results, onBackToDashboard }) => {
 
 const styles = {
   container: { padding: '30px', background: '#f8fafc', minHeight: '100vh', width: '100%', boxSizing: 'border-box' },
-  containerMobile: { padding: '8px', overflowX: 'hidden' },
+  containerMobile: { padding: 0, overflowX: 'clip' }, // not 'hidden': that would stop the top line from sticking
 
-  // ---------- MOBILE TOP HEADER (title/subtitle/back button, shown once above tabs) ----------
-  topHeaderMobile: {
-    background: '#fff',
-    padding: '14px',
-    borderRadius: '12px',
-    boxShadow: '0 4px 20px rgba(0,0,0,0.05)',
-    marginBottom: '10px',
-    width: '100%',
-    boxSizing: 'border-box',
-  },
+  // ---------- TOP LINE ----------
+  topBar: { marginBottom: '24px' },
+  topBarMobile: { position: 'sticky', top: 0, zIndex: 20, background: '#fff', marginBottom: 0 },
+  titleRow: { display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 },
+  titleRowMobile: { padding: '12px 14px 8px', gap: '8px' },
+  backArrow: { display: 'flex', flexShrink: 0, padding: '8px', margin: '-4px 0 -4px -6px', background: 'none', border: 'none', color: '#1E293B', cursor: 'pointer' },
+  testName: { margin: 0, color: '#1E293B', fontWeight: 800, lineHeight: 1.4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 },
+  tabBarMobile: { display: 'flex', borderBottom: '1px solid #E2E8F0' },
+  tabBtnMobile: { flex: 1, padding: '11px 4px 9px', fontFamily: 'inherit', borderTop: 'none', borderLeft: 'none', borderRight: 'none', borderBottom: '3px solid transparent', background: 'none', color: '#64748B', fontWeight: 600, fontSize: '0.88rem', cursor: 'pointer' },
+  tabBtnActiveMobile: { color: '#4F46E5', borderBottom: '3px solid #4F46E5', fontWeight: 700 },
 
-  // ---------- MOBILE TAB BAR (Analysis / Solutions) ----------
-  tabBarMobile: {
-    display: 'flex',
-    width: '100%',
-    boxSizing: 'border-box',
-    background: '#eef0f4',
-    borderRadius: '10px',
-    padding: '3px',
-    gap: '3px',
-    marginBottom: '10px',
-  },
-  tabBtnMobile: {
-    flex: 1,
-    padding: '9px 4px',
-    borderRadius: '8px',
-    border: 'none',
-    background: 'transparent',
-    color: '#64748b',
-    fontWeight: '700',
-    fontSize: '0.78rem',
-    cursor: 'pointer',
-    textAlign: 'center',
-  },
-  tabBtnActiveMobile: {
-    background: '#fff',
-    color: '#1e293b',
-    boxShadow: '0 1px 4px rgba(0,0,0,0.1)',
-  },
-
-  // ---------- SECTION 1: SUMMARY ----------
-  summaryHeader: { background: '#fff', padding: '30px', borderRadius: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)', marginBottom: '30px', width: '100%', boxSizing: 'border-box' },
-  summaryHeaderMobile: { padding: '12px', borderRadius: '12px', marginBottom: '0' },
-
-  summaryHeaderMain: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '25px' },
-  summaryHeaderMainMobile: { flexDirection: 'column', alignItems: 'stretch', gap: '8px', marginBottom: '10px' },
-
-  homeBtn: { background: '#1e293b', color: '#fff', border: 'none', padding: '12px 25px', borderRadius: '10px', cursor: 'pointer', fontWeight: 'bold' },
-  homeBtnMobile: { padding: '9px', fontSize: '0.78rem', width: '100%', boxSizing: 'border-box' },
-
-  // Desktop: 5-across grid. Mobile: compact 2-per-row grid (last card spans full row).
-  mainStatsGrid: { display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '15px', width: '100%', boxSizing: 'border-box' },
-  mainStatsGridMobile: { gridTemplateColumns: '1fr 1fr', gap: '8px' },
-
-  mainStatCard: { padding: '15px', background: '#f8fafc', borderRadius: '15px', textAlign: 'center', border: '1px solid #e2e8f0', width: '100%', boxSizing: 'border-box' },
-  mainStatCardMobile: { padding: '10px 6px', borderRadius: '10px' },
-  mainStatCardFullRowMobile: { padding: '10px 6px', borderRadius: '10px', gridColumn: '1 / -1' },
-
-  mainStatLabel: { display: 'block', fontSize: '0.7rem', fontWeight: '900', color: '#94a3b8', marginBottom: '8px', letterSpacing: '0.5px' },
-  mainStatLabelMobile: { fontSize: '0.6rem', marginBottom: '4px' },
-  mainStatValue: { fontSize: '1.5rem', fontWeight: '900', color: '#1e293b' },
-
+  // ---------- RANKINGS ----------
   topicSection: { display: 'flex', gap: '10px', marginTop: '20px' },
   topicSectionMobile: { flexDirection: 'column', gap: '6px', marginTop: '10px' },
 

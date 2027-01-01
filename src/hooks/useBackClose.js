@@ -9,7 +9,10 @@ import { registerOverlay, unregisterOverlay } from '../utils/backStack';
 //
 // `onClose` must do exactly what the overlay's own ✕ / cancel button does —
 // this hook never invents behaviour of its own.
-const useBackClose = (isOpen, onClose) => {
+//
+// `name`: only for an overlay that its screen reopens when the user comes back
+// to it from another page (expectReturn in utils/backStack.js).
+const useBackClose = (isOpen, onClose, name) => {
   // The latest close handler, kept in a ref so re-created inline arrow
   // functions don't re-register the overlay on every render. Updated inside
   // an effect (never during render) to satisfy the react-hooks rules.
@@ -20,9 +23,9 @@ const useBackClose = (isOpen, onClose) => {
 
   useEffect(() => {
     if (!isOpen) return;
-    const id = registerOverlay(() => closeRef.current());
+    const id = registerOverlay(() => closeRef.current(), name);
     return () => unregisterOverlay(id);
-  }, [isOpen]);
+  }, [isOpen, name]);
 };
 
 export default useBackClose;

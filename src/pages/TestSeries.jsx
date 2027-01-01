@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient'; 
 import useAdmin from '../hooks/useAdmin'; // 🎯 Custom Hook Linked
 import useBackClose from '../hooks/useBackClose';
+import useReturnState from '../hooks/useReturnState';
+import { expectReturn } from '../utils/backStack';
 import { authFetch } from '../utils/apiClient';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
@@ -37,16 +39,24 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
   };
   
   // --- VIEWS STATE CONTROL ---
-  const [view, setView] = useState('categories'); // categories, series-detail
-  const [activeCategory, setActiveCategory] = useState('');
-  const [activeSeries, setActiveSeries] = useState('');
-  const [activeSubSection, setActiveSubSection] = useState('');
-  const [activeSubGroup, setActiveSubGroup] = useState('');
+  // Back from a test or its analysis: the same series, tab and open attempts again.
+  const { saved, keep } = useReturnState('tests');
+  const [view, setView] = useState(saved ? 'series-detail' : 'categories'); // categories, series-detail
+  const [activeCategory, setActiveCategory] = useState(saved?.category || '');
+  const [activeSeries, setActiveSeries] = useState(saved?.series || '');
+  const [activeSubSection, setActiveSubSection] = useState(saved?.section || '');
+  const [activeSubGroup, setActiveSubGroup] = useState(saved?.group || '');
+  const savedSectionRef = useRef(saved ? saved.section : null); // until another section is opened
+  const keepPlace = () => {
+    if (view !== 'series-detail') return;
+    keep({ category: activeCategory, series: activeSeries, section: activeSubSection, group: activeSubGroup, attempts: expandedTestAttempts });
+    expectReturn('series-detail');
+  };
 
   // --- SINGLE TABLE CORE DATA REPOSITORIES ---
   const [allMockTests, setAllMockTests] = useState([]);
   const [testHistory, setTestHistory] = useState([]);
-  const [expandedTestAttempts, setExpandedTestAttempts] = useState({}); 
+  const [expandedTestAttempts, setExpandedTestAttempts] = useState(saved?.attempts || {}); 
   const [subscribedExams, setSubscribedExams] = useState([]);
 
   // --- MODALS SNAPSHOT CONTEXT STATES ---
@@ -122,12 +132,15 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
   // Default the sub-group selection to the first real sub-group of the active
   // Section, so a section with grouped tests does not look empty on open.
   useEffect(() => {
+    if (savedSectionRef.current === activeSubSection) return;
+    savedSectionRef.current = null;
     const subGroups = getSubGroupsForActiveSection();
     setActiveSubGroup(subGroups.length > 0 ? subGroups[0] : '');
   }, [activeSubSection]);
 
   // Intercept and handle Dashboard redirection clicks via the selectedFolder prop row filter
   useEffect(() => {
+    if (saved && savedSectionRef.current !== null && saved.series === selectedFolder) return; // already open, at the right tab
     if (selectedFolder && allMockTests.length > 0) {
       const matchingTest = allMockTests.find(t => t.series_name === selectedFolder);
       if (matchingTest) {
@@ -254,7 +267,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
                   </div>
                   <button 
                     type="button"
-                    onClick={() => onViewAnalysis(attempt)} 
+                    onClick={() => { keepPlace(); onViewAnalysis(attempt); }} 
                     style={{
                       background: ACCENT,
                       color: '#ffffff',
@@ -400,6 +413,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
         alert(data.error || "Could not load this test right now. Please try again.");
         return;
       }
+      keepPlace();
       onStartTest({ ...data.test, hasSectionalTiming: data.test.has_sectional_timing || false });
     } catch (err) {
       console.error("Failed to load test for attempt:", err);
@@ -408,7 +422,7 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
   };
 
   // --- 🔙 BACK PRESS CLOSES THE TOPMOST OVERLAY ON THIS SCREEN ---
-  useBackClose(view === 'series-detail', () => { setSelectedFolder(null); setView('categories'); });
+  useBackClose(view === 'series-detail', () => { setSelectedFolder(null); setView('categories'); }, 'series-detail');
   useBackClose(isModalOpen, () => setIsModalOpen(false));
   useBackClose(!!viewAllCategory, () => setViewAllCategory(null));
   useBackClose(showAddSectionModal, () => setShowAddSectionModal(false));

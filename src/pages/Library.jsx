@@ -7,6 +7,7 @@ import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
 import { isFigure } from '../utils/figures';
 import LatexText from '../components/LatexText'; 
 import useBackClose from '../hooks/useBackClose';
+import useReturnState from '../hooks/useReturnState';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
@@ -29,7 +30,9 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
   const [selectedItem, setSelectedItem] = useState(null); 
   const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedGroups, setExpandedGroups] = useState({});
+  // Back from an analysis: the same attempts are open again.
+  const { saved, keep } = useReturnState('library');
+  const [expandedGroups, setExpandedGroups] = useState(saved?.expandedGroups || {});
 
   // --- CORE LIBRARY DATA STATES ---
   const [savedQuestions, setSavedQuestions] = useState([]);
@@ -481,7 +484,7 @@ const Library = ({ onResumeTest, onViewAnalysis, onStartTest }) => {
                                   </span>
                                 </div>
                                 <div className="lib-attempt-actions" style={{ display: 'flex', gap: '8px' }}>
-                                  <button onClick={() => onViewAnalysis?.(attempt)} style={{ ...actionBtn, flex: 1, textAlign: 'center', background: ACCENT, color: '#fff', border: 'none' }}>Detailed Review</button>
+                                  <button onClick={() => { keep({ expandedGroups }); onViewAnalysis?.(attempt); }} style={{ ...actionBtn, flex: 1, textAlign: 'center', background: ACCENT, color: '#fff', border: 'none' }}>Detailed Review</button>
                                   <button onClick={() => handleShareTest(attempt)} style={{ ...actionBtn, flex: 1, textAlign: 'center' }}>Share</button>
                                   <button onClick={() => handleRemove(null, 'history', attempt.attemptId)} style={{ ...actionBtn, flex: 1, textAlign: 'center', color: '#ef4444', borderColor: '#fee2e2' }}>Delete</button>
                                 </div>

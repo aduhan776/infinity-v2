@@ -52,11 +52,22 @@
 // awaitingActivationIds and are pushed on the first pointer/key event. A Back
 // press before that still closes the top overlay via rule 4, with nothing pushed.
 //
+// A marker entry keeps the router's own state (idx, key) of the page it belongs
+// to. Without it react-router loses count of the entries, and everything opened
+// from a screen with a marker looks like the first page of the app: Back then
+// went to the Dashboard instead of the previous screen (fixed 1 Jan 2027).
+//
+// Coming back to a sub-screen: an overlay may have a name. expectReturn(name)
+// says that the screen reopens this overlay when the user comes back to it. Its
+// old marker is then not skipped but taken over by the reopened overlay, so
+// nothing has to be pushed in response to a Back press.
+//
 // Plain JS on purpose — no React — so a future Capacitor Android back-button
 // listener can call closeTopOverlay() directly.
 
 const MARKER_KEY = 'infinityBackClose';
 const SESSION_KEY = 'infinityBackSession';
+const NAME_KEY = 'infinityBackName';
 const SESSION = Math.random().toString(36).slice(2) + Date.now().toString(36);
 const FAILSAFE_MS = 1000;
 
@@ -67,6 +78,7 @@ let skipping = false;
 let listenerAttached = false;
 let deferredIds = [];
 let failsafeTimer = null;
+let returningTo = null; // name of the overlay that is going to be reopened
 
 // Sticky user activation: true once the user has clicked/tapped/typed on this page load.
 // navigator.userActivation is missing in very old browsers -> treat as active (old behaviour).
@@ -92,17 +104,31 @@ const ensureListener = () => {
 // The marker id only if it belongs to THIS page load; otherwise null.
 const liveMarkerId = (s) => (hasMarker(s) && s[SESSION_KEY] === SESSION ? s[MARKER_KEY] : null);
 
+// The router's part of a history state, without any marker.
+const withoutMarker = (s) => {
+  const rest = { ...s };
+  delete rest[MARKER_KEY];
+  delete rest[SESSION_KEY];
+  delete rest[NAME_KEY];
+  return rest;
+};
+
+const markerFor = (id, s) => {
+  const name = stack.find(o => o.id === id)?.name;
+  return { ...withoutMarker(s), [MARKER_KEY]: id, [SESSION_KEY]: SESSION, ...(name ? { [NAME_KEY]: name } : {}) };
+};
+
+// A marker of this page load whose overlay is gone, but is about to be reopened.
+const isAwaited = (s) => hasMarker(s) && s[SESSION_KEY] === SESSION && !!returningTo && s[NAME_KEY] === returningTo;
+
 const pushMarker = (id) => {
   const s = window.history.state;
   // A marker left by an earlier page load can be this page's own base entry:
   // make it an ordinary entry again so it is never skipped as a dead marker.
   if (hasMarker(s) && s[SESSION_KEY] !== SESSION) {
-    const rest = { ...s };
-    delete rest[MARKER_KEY];
-    delete rest[SESSION_KEY];
-    window.history.replaceState(rest, '');
+    window.history.replaceState(withoutMarker(s), '');
   }
-  window.history.pushState({ [MARKER_KEY]: id, [SESSION_KEY]: SESSION }, '');
+  window.history.pushState(markerFor(id, s), '');
 };
 
 const flushAwaitingActivation = () => {
@@ -186,6 +212,10 @@ const handlePopState = () => {
   const s = window.history.state;
   const live = liveMarkerId(s);
   if (hasMarker(s) && !(live != null && stack.some(o => o.id === live))) {
+    if (isAwaited(s)) { // registerOverlay takes this marker over in a moment
+      flushDeferred();
+      return;
+    }
     skipping = true;
     armFailsafe();
     window.history.back();
@@ -214,11 +244,21 @@ const handlePopState = () => {
 };
 
 // Registers an open overlay and pushes its marker history entry.
-export const registerOverlay = (close) => {
+export const registerOverlay = (close, name) => {
   const id = nextId++;
-  stack.push({ id, close });
+  stack.push({ id, close, name });
 
   ensureListener();
+
+  if (name && name === returningTo) {
+    const s = window.history.state;
+    const awaited = isAwaited(s);
+    returningTo = null;
+    if (awaited) {
+      window.history.replaceState(markerFor(id, s), '');
+      return id;
+    }
+  }
 
   // No URL argument when it is eventually pushed: same URL, marker entry only.
   // schedulePush decides whether that is now, after the first interaction, or
@@ -258,6 +298,9 @@ export const unregisterOverlay = (id) => {
   // Otherwise the marker is buried (the same click also navigated); leave it
   // alone, rule 2 skips it when the user eventually lands on it.
 };
+
+// The screen will reopen the overlay with this name when the user comes back to it.
+export const expectReturn = (name) => { returningTo = name; };
 
 // Exported for a future Capacitor Android hardware-back listener.
 // Not wired anywhere yet.
