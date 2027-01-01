@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
 import { OptionContent, QuestionFigure } from '../components/QuestionFigure';
@@ -13,6 +13,13 @@ import { ReportButton, ReportDialog } from '../components/ReportQuestion';
 import useQuestionReports from '../hooks/useQuestionReports';
 import { reportKey } from '../utils/questionReports';
 import { isPreviewTest, newAttemptId, previewReport, submitAttempt } from '../utils/attempts';
+import { isWritten, marksOfQuestion, paperInfo } from '../utils/paperInfo';
+import { shortTitle } from '../utils/resultStats';
+import useBackClose from '../hooks/useBackClose';
+import Icon from '../components/Icon';
+import QuestionPalette from '../components/QuestionPalette';
+import TestBox from '../components/TestBox';
+import TestIntro from '../components/TestIntro';
 
 // --- 📱 MOBILE BREAKPOINT DETECTION ---
 const useIsMobile = (breakpoint = 768) => {
@@ -49,6 +56,7 @@ const TestPortal = ({ testData, onExit }) => {
   // live only there, so the same run goes on whatever device it was paused on.
   const { testId: urlTestId } = useParams();
   const { userId } = useUserData();
+  const navigate = useNavigate();
   const [resolvedTestData, setResolvedTestData] = useState(null);
   const [resolveError, setResolveError] = useState(null);
   const [isResolving, setIsResolving] = useState(true);
@@ -263,15 +271,25 @@ const TestPortal = ({ testData, onExit }) => {
   // Guards registered at mount must stay single: StrictMode's dev
   // double-mount leaves a dead marker under any nested pair, which swallows
   // the next Back press.
+  // --- 🚦 START PAGE ---
+  // The test begins with a button on the page before it (components/TestIntro.jsx).
+  // Until then nothing runs and nothing is saved: no clock, no autosave, and Back
+  // simply leaves. A reload in the middle of a test skips that page.
+  const [isReady, setIsReady] = useState(false);          // the saved run, if any, is in place
+  const [hasStarted, setHasStarted] = useState(false);
+  const [isResumedRun, setIsResumedRun] = useState(false);
+  const hasStartedRef = useRef(false);
+  const startTest = useCallback(() => { hasStartedRef.current = true; setHasStarted(true); }, []);
+
   useEffect(() => {
-    if (isPaused || isResolving || resolveError) return; // only guard the real, interactive test screen
+    if (!hasStarted || isPaused || isResolving || resolveError) return; // only guard the real, interactive test screen
     const innerId = registerOverlay(() => setIsPaused(true));
     return () => unregisterOverlay(innerId);
-  }, [isPaused, isResolving, resolveError]);
+  }, [hasStarted, isPaused, isResolving, resolveError]);
 
   // 🚩 Report window for the current question + which ones are already reported.
   // It shuts itself when the test is being submitted (time over).
-  const reports = useQuestionReports(!isResolving && !resolveError, isSubmitting);
+  const reports = useQuestionReports(hasStarted && !isResolving && !resolveError, isSubmitting);
 
   // --- 📱 MOBILE UI STATES ---
   const isMobile = useIsMobile();
@@ -321,6 +339,8 @@ const TestPortal = ({ testData, onExit }) => {
       syncedRef.current = data.status === 'draft';
       attemptIdRef.current = run?.attemptId || newAttemptId(data.id);
       if (run) {
+        setIsResumedRun(true);
+        if (isSameTabReload) startTest();
         setAnswers(run.answers || {});
         setUploads(run.uploads || {});
         setGlobalTimeLeft(run.rawSeconds ?? globalTimeLeft);
@@ -341,6 +361,7 @@ const TestPortal = ({ testData, onExit }) => {
     } catch (e) {
       console.error("Could not restore the saved test:", e);
     }
+    setIsReady(true);
   }, [isResolving, data.id]);
 
   // Mark this tab as "actively running this specific test" for as long as
@@ -349,9 +370,9 @@ const TestPortal = ({ testData, onExit }) => {
   // real test id (not the placeholder), matching the same isResolving gate
   // as everything else here.
   useEffect(() => {
-    if (isResolving) return;
+    if (isResolving || !hasStarted) return;
     sessionStorage.setItem(TEST_TAB_MARKER_KEY + data.id, '1');
-  }, [isResolving, data.id]);
+  }, [isResolving, hasStarted, data.id]);
 
   // 🐛 IMPORTANT DISTINCTION: React's unmount cleanup fires for BOTH a real
   // browser reload AND an in-app navigation away — there's no way to tell
@@ -372,6 +393,7 @@ const TestPortal = ({ testData, onExit }) => {
   useEffect(() => {
     return () => {
       if (isRealPageUnloadRef.current) return; // genuine reload/close — keep marker + autosave
+      if (!hasStartedRef.current) return; // left from the start page: whatever was saved stays as it is
       try { sessionStorage.removeItem(TEST_TAB_MARKER_KEY + data.id); } catch (e) { /* ignore */ }
       // 🧭 REQUIREMENT: any non-submit exit with at least one answer leaves a
       // resumable paused draft. Only a real submit removes it (handleFinalSubmit
@@ -428,7 +450,7 @@ const TestPortal = ({ testData, onExit }) => {
   // evenIfEmpty: "Save for later" also keeps a test without any answer.
   const syncDraftToCloud = useCallback(async (evenIfEmpty = false) => {
     const snapshot = stateRef.current;
-    if (snapshot.isSubmitting || !attemptIdRef.current || isPreviewTest(data.id)) return false;
+    if (!hasStartedRef.current || snapshot.isSubmitting || !attemptIdRef.current || isPreviewTest(data.id)) return false;
     if (!evenIfEmpty && !hasAnswers(snapshot.answers)) return false;
     const send = async () => {
       const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/save-draft`, {
@@ -474,7 +496,7 @@ const TestPortal = ({ testData, onExit }) => {
 
   const flushAutosave = useCallback(() => {
     if (stateRef.current.isSubmitting) return; // don't resurrect a test that's mid-submit
-    if (!draftSaveReadyRef.current || !attemptIdRef.current) return; // the paper is not there yet
+    if (!hasStartedRef.current || !draftSaveReadyRef.current || !attemptIdRef.current) return; // not started, or the paper is not there yet
     writeAutosave(userId, data.id, buildAutosaveSnapshot());
   }, [userId, data.id, buildAutosaveSnapshot]);
 
@@ -496,7 +518,7 @@ const TestPortal = ({ testData, onExit }) => {
     if (autosaveDebounceRef.current) clearTimeout(autosaveDebounceRef.current);
     autosaveDebounceRef.current = setTimeout(flushAutosave, 800);
     return () => clearTimeout(autosaveDebounceRef.current);
-  }, [answers, uploads, markedForReview, currentQ, currentSectionIdx, flushAutosave]);
+  }, [hasStarted, answers, uploads, markedForReview, currentQ, currentSectionIdx, flushAutosave]);
 
 
   // Safety-net interval, mainly for the ticking timer (which changes every
@@ -568,13 +590,25 @@ const TestPortal = ({ testData, onExit }) => {
     handleFinalSubmit();
   };
 
+  // --- SECTION BOXES (papers with sectional timing) ---
+  const [askSubmitSection, setAskSubmitSection] = useState(false); // "Submit this section?"
+  const [sectionOver, setSectionOver] = useState(null);            // { name, next }: the time of a section ran out
+  const closeAskSubmitSection = useCallback(() => setAskSubmitSection(false), []);
+  useBackClose(askSubmitSection, closeAskSubmitSection);
+  // The clocks stand still until the student begins, in a pause, and while the
+  // "time is over" box is open (the next section starts with its button).
+  const isClockStopped = !hasStarted || isPaused || !!sectionOver;
+
   // Moves on to the next section; after the last one the test is submitted.
   // byClock: the time ran out. Otherwise the student ended the section by hand.
   const handleSectionTimeout = useCallback((byClock = false) => {
     if (!hasSections) return;
+    setAskSubmitSection(false);
     const nextSectionIdx = stateRef.current.currentSectionIdx + 1;
     if (nextSectionIdx < data.sections.length) {
-      alert(`The time for this section is over. Next section: "${data.sections[nextSectionIdx].name}".`);
+      if (byClock) setSectionOver({ name: data.sections[nextSectionIdx - 1].name, next: data.sections[nextSectionIdx].name });
+      setShowSummary(false);
+      setShowDrawer(false);
       const firstQOfNextSec = stateRef.current.questions.findIndex(q => q.sectionIndex === nextSectionIdx);
       setCurrentSectionIdx(nextSectionIdx);
       setSectionTimeLeft(data.sections[nextSectionIdx].time * 60);
@@ -659,7 +693,7 @@ const TestPortal = ({ testData, onExit }) => {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      if (isPaused || stateRef.current.isSubmitting) return;
+      if (isClockStopped || stateRef.current.isSubmitting) return;
       
       setGlobalTimeLeft(prev => {
         if (prev <= 1) {
@@ -681,17 +715,17 @@ const TestPortal = ({ testData, onExit }) => {
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isPaused, isSectionalTimed, handleFinalSubmit, handleSectionTimeout]);
+  }, [isClockStopped, isSectionalTimed, handleFinalSubmit, handleSectionTimeout]);
 
   // Counts the question on screen straight into timeTracker. A separate stopwatch
   // used to write 0 over the first question's time when a paused test was resumed.
   useEffect(() => {
-    if (isPaused || isSubmitting) return;
+    if (isClockStopped || isSubmitting) return;
     const qTimer = setInterval(() => {
       setTimeTracker(prev => ({ ...prev, [currentQ]: (prev[currentQ] || 0) + 1 }));
     }, 1000);
     return () => clearInterval(qTimer);
-  }, [currentQ, isPaused, isSubmitting]);
+  }, [currentQ, isClockStopped, isSubmitting]);
 
   // 🚨 SAFETY CEILING: absolute max file size accepted before we even try to process it
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10MB
@@ -993,16 +1027,17 @@ const TestPortal = ({ testData, onExit }) => {
   // Lets a user finish a strict-timed section early instead of sitting idle
   // until the section clock runs out. Reuses the exact same transition logic
   // handleSectionTimeout already uses on auto-timeout.
+  const isLastSection = hasSections && currentSectionIdx >= data.sections.length - 1;
+  const sectionNow = hasSections ? data.sections[currentSectionIdx] : null;
   const handleSubmitSection = () => {
     if (!isSectionalTimed || !hasSections) return;
-    const isLastSection = currentSectionIdx >= data.sections.length - 1;
-    const confirmMsg = isLastSection
-      ? "This is the final section. Submitting now will finish and submit your entire test. Continue?"
-      : `Submit "${data.sections[currentSectionIdx].name}" now? You won't be able to return to this section afterwards.`;
-    if (window.confirm(confirmMsg)) {
-      handleSectionTimeout();
-    }
+    setShowDrawer(false);
+    setAskSubmitSection(true);
   };
+  // A long section name would make the button two or three lines high.
+  const submitSectionLabel = isLastSection
+    ? 'Submit Section and Test'
+    : sectionNow && sectionNow.name.length <= 18 ? `Submit ${sectionNow.name}` : 'Submit Section';
 
   // Flag button for the question on screen. The window keeps the question it was
   // opened for, even if a section ends and the portal moves on meanwhile.
@@ -1030,25 +1065,31 @@ const TestPortal = ({ testData, onExit }) => {
 
   const attemptedCount = questions.filter((_, i) => isAttempted(i)).length;
 
-  // Single source of truth for a palette pellet's colors, used by both the
-  // desktop sidebar and the mobile drawer grid.
-  const getPelletColors = (i, isLocked) => {
-    const attempted = isAttempted(i);
+  // The question numbers, section by section (side panel and phone menu).
+  const pelletState = (i) => {
+    if (currentQ === i) return 'current';
     const reviewed = markedForReview.includes(i);
-    if (currentQ === i) return { bg: '#1e293b', color: '#fff' };
-    if (isLocked) return { bg: '#e2e8f0', color: '#94a3b8' };
-    if (attempted && reviewed) return { bg: '#8b5cf6', color: '#fff' }; // purple: attempted + marked
-    if (attempted) return { bg: '#22c55e', color: '#fff' }; // green: attempted only
-    if (reviewed) return { bg: '#f59e0b', color: '#fff' }; // yellow: marked only
-    return { bg: '#fff', color: '#64748b' };
+    if (isAttempted(i)) return reviewed ? 'answeredMarked' : 'answered';
+    return reviewed ? 'marked' : 'empty';
   };
+  const paletteGroups = (hasSections ? data.sections : [{ name: '' }]).map((sec, secIdx) => {
+    const items = questions.flatMap((q, index) => (!hasSections || q.sectionIndex === secIdx ? [{ index, state: pelletState(index) }] : []));
+    return {
+      key: secIdx,
+      name: sec.name,
+      items,
+      answered: items.filter(item => isAttempted(item.index)).length,
+      locked: isSectionalTimed && secIdx !== currentSectionIdx,
+      done: isSectionalTimed && secIdx < currentSectionIdx
+    };
+  });
   const unattemptedCount = questions.length - attemptedCount;
   const reviewCount = markedForReview.length;
 
   // 🧭 STEP B: while resolving test data after a reload (or if it failed to
   // resolve), show a minimal loading/error screen instead of falling through
   // to render the full portal against fallback/dummy data.
-  if (isResolving) {
+  if (isResolving || (!isReady && !resolveError)) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100vh', gap: '14px', background: '#f8fafc' }}>
         <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
@@ -1073,10 +1114,38 @@ const TestPortal = ({ testData, onExit }) => {
     );
   }
 
+  if (!hasStarted) {
+    return (
+      <TestIntro
+        title={shortTitle(data.title)}
+        minutes={data.time || 180}
+        info={paperInfo(questions, data.sections)}
+        isSectionalTimed={isSectionalTimed}
+        countsForRank={!String(data.id).startsWith('AI-') && !isPreviewTest(data.id)}
+        resume={isResumedRun ? {
+          questionNo: currentQ + 1,
+          clock: formatTime(isSectionalTimed ? sectionTimeLeft : globalTimeLeft),
+          answered: attemptedCount,
+          marked: reviewCount,
+          sectionIndex: currentSectionIdx
+        } : null}
+        note={data.note}
+        isMobile={isMobile}
+        onStart={startTest}
+        onBack={() => (window.history.state?.idx > 0 ? navigate(-1) : onExit(null))}
+      />
+    );
+  }
+
+  const question = questions[currentQ];
+  const marks = question ? marksOfQuestion(question) : null;
+  const isMarked = markedForReview.includes(currentQ);
+  const isLastQuestion = currentQ === questions.length - 1;
+
   return (
     <div className="portalContainer" style={styles.portalContainer}>
-      <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
-      
+      <style>{`.portalContainer button { font-family: inherit; } @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
+
       {isSubmitting && (
         <div style={styles.submittingOverlay}>
           <div style={styles.spinnerCard}>
@@ -1091,124 +1160,69 @@ const TestPortal = ({ testData, onExit }) => {
 
       {isMobile ? (
         <header style={styles.mobileHeaderBar}>
-          <button onClick={() => setIsPaused(true)} style={styles.mobilePauseIcon} title="Pause">⏸️</button>
+          <button onClick={() => setIsPaused(true)} style={styles.mobilePauseIcon} title="Pause" aria-label="Pause"><Icon name="pause" /></button>
           <div style={styles.mobileTitleBlock}>
             <div style={styles.mobileTimerText}>
               {isSectionalTimed ? formatTime(sectionTimeLeft) : formatTime(globalTimeLeft)}
             </div>
-            <div style={styles.mobileTestName}>{data.title}</div>
+            <div style={styles.mobileTestName}>{shortTitle(data.title)}</div>
           </div>
-          <button onClick={() => setShowDrawer(true)} style={styles.mobileHamburger} title="Question palette">☰</button>
+          <button onClick={() => setShowDrawer(true)} style={styles.mobileHamburger} title="Question palette" aria-label="Question palette"><Icon name="menu" /></button>
         </header>
       ) : (
         <header style={styles.topBarStyle}>
           <div style={styles.headerLeft}>
             <div style={styles.testTitle}>
-              {data.title} {hasSections && questions[currentQ] && <span style={{fontSize:'0.85rem', background:'#e0e7ff', color:'#4338ca', padding:'3px 8px', borderRadius:'6px', marginLeft:'10px'}}>{questions[currentQ].sectionName}</span>}
+              <span title={shortTitle(data.title)} style={styles.testTitleText}>{shortTitle(data.title)}</span>
+              {hasSections && question && <span title={question.sectionName} style={styles.sectionChip}>{question.sectionName}</span>}
             </div>
           </div>
           <div style={styles.headerRight}>
-            {isSectionalTimed && (
-              <div style={{...styles.timerBox, borderColor: '#ef4444', marginRight: '5px'}}>
-                 <span style={{...styles.timerLabel, color: '#ef4444'}}>SECTION TIME</span>
-                 <span style={{fontWeight:'bold', color: '#ef4444'}}>{formatTime(sectionTimeLeft)}</span>
+            {/* With sectional timing only the section's own time matters: time left from
+                a section that was submitted early cannot be used any more. */}
+            {isSectionalTimed ? (
+              <div style={{...styles.timerBox, borderColor: '#ef4444', color: '#dc2626'}}>
+                <span style={{...styles.timerLabel, color: '#dc2626'}}>SECTION TIME</span>
+                <span>{formatTime(sectionTimeLeft)}</span>
+              </div>
+            ) : (
+              <div style={styles.timerBox}>
+                <span style={styles.timerLabel}>TIME LEFT</span>
+                <span>{formatTime(globalTimeLeft)}</span>
               </div>
             )}
-            <div style={styles.timerBox}>
-               <span style={styles.timerLabel}>TOTAL REMAINING</span>
-               <span>{formatTime(globalTimeLeft)}</span>
-            </div>
-            <button onClick={() => setIsPaused(true)} style={styles.pauseBtn}>⏸️ Pause</button>
-            <button onClick={() => setShowSummary(true)} style={styles.submitBtn}>Submit Test</button>
+            <button onClick={() => setIsPaused(true)} style={styles.pauseBtn}><Icon name="pause" size={16} /> Pause</button>
+            {!isSectionalTimed && <button onClick={() => setShowSummary(true)} style={styles.submitBtn}>Submit Test</button>}
           </div>
         </header>
       )}
 
-      {!isMobile && hasSections && (
-        <div style={styles.sectionTabsBar}>
-          <div style={styles.sectionTabsScroll}>
-            {data.sections.map((sec, secIdx) => {
-              const isActive = secIdx === activeSectionForDisplay;
-              const isLockedTab = isSectionalTimed && secIdx !== currentSectionIdx;
-              return (
-                <button
-                  key={secIdx}
-                  onClick={() => handleSectionSwitch(secIdx)}
-                  disabled={isSectionalTimed}
-                  title={isSectionalTimed ? "Section switching is locked for this timed test" : `Go to ${sec.name}`}
-                  style={{
-                    ...styles.sectionTab,
-                    ...(isActive ? styles.sectionTabActive : {}),
-                    ...(isLockedTab ? styles.sectionTabDisabled : {}),
-                    cursor: isSectionalTimed ? 'not-allowed' : 'pointer'
-                  }}
-                >
-                  {sec.name}
-                </button>
-              );
-            })}
-          </div>
-          {isSectionalTimed && (
-            <button onClick={handleSubmitSection} style={styles.submitSectionBtn}>
-              {currentSectionIdx >= data.sections.length - 1 ? "Finish Test 🏁" : "Submit Section ✅"}
-            </button>
-          )}
-        </div>
-      )}
-       
       <div style={styles.mainLayout}>
         <div style={styles.questionSection}>
-          {isMobile ? (
-            <div style={styles.mobileQInfoRow}>
-              <div style={styles.mobileQNumBadge}>{currentQ + 1}</div>
-              <div style={styles.mobileDivider}></div>
-              <div style={styles.mobileStopwatch}>🕒 {formatTime(qStopwatch)}</div>
-              <div style={{flex:1}}></div>
-              <div style={{fontSize:'0.75rem', color:'#94a3b8', fontWeight:'700'}}>{currentQ + 1} / {questions.length}</div>
-              {renderReportButton()}
-            </div>
-          ) : (
-            <div style={styles.controlCenterFrame}>
-              <div style={styles.qInfoLine}>
-                <div style={styles.qBadge}>Question {currentQ + 1} of {questions.length}</div>
-                {questions[currentQ] && (
-                  <div style={styles.marksGroup}>
-                    <span style={{color:'#22c55e'}}>Weight: {questions[currentQ].marks}</span>
-                    <span style={{color:'#ef4444'}}>Penalty: {questions[currentQ].neg}</span>
-                    <span style={{color:'#64748b', background:'#f1f5f9', padding:'2px 8px', borderRadius:'4px'}}>{questions[currentQ].type}</span>
-                    {renderReportButton()}
-                  </div>
-                )}
-              </div>
-              <div style={styles.buttonActionLine}>
-                <div style={styles.leftActions}>
-                  <button style={{...styles.secBtnSmall, color: markedForReview.includes(currentQ) ? '#fff' : '#f59e0b', background: markedForReview.includes(currentQ) ? '#f59e0b' : '#fff'}} 
-                     onClick={toggleMarkReview}>
-                    {markedForReview.includes(currentQ) ? 'Unmark Review' : 'Mark for Review'}
-                  </button>
-                  <div style={styles.stopwatchBadge}>⏱️ {formatTime(qStopwatch)}</div>
-                </div>
-                <div style={styles.rightActions}>
-                  <button style={styles.navBtn} disabled={currentQ === 0} onClick={handlePrevNavigation}>Previous</button>
-                  <button style={styles.priBtn} onClick={handleNextNavigation}>
-                    {currentQ === questions.length - 1 ? "Finish Test 🏁" : "Save & Next"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-           
+          <div style={{...styles.qInfoRow, ...(isMobile ? styles.qInfoRowMobile : {})}}>
+            <span style={styles.qCount}>{isMobile ? 'Q. ' : 'Question '}<span style={{ color: '#6366f1' }}>{currentQ + 1}</span>{isMobile ? '/' : ' of '}{questions.length}</span>
+            {marks && (
+              <span style={styles.qMarks}>
+                <span title="Marks for a right answer" style={{ color: '#16a34a' }}>{marks.plus}</span>
+                {marks.minus && <span title="Marks lost for a wrong answer" style={{ color: '#dc2626' }}>{marks.minus}</span>}
+              </span>
+            )}
+            <span title="Time spent on this question" style={styles.qTime}><Icon name="clock" size={16} />{formatTime(qStopwatch)}</span>
+            <span style={{ flex: 1 }} />
+            {renderReportButton()}
+          </div>
+
           <div style={{...styles.qContentScroll, ...(isMobile ? {paddingBottom:'80px'} : {})}} onTouchStart={isMobile ? handleTouchStart : undefined} onTouchEnd={isMobile ? handleTouchEnd : undefined}>
             {questions[currentQ] ? (
               <div style={{...styles.qInnerFrame, ...(isMobile ? styles.qInnerFrameMobile : {})}}>
-                <p style={{...styles.qText, ...(isMobile ? styles.qTextMobile : {})}}><LatexText text={questions[currentQ].question} compactSpacing /></p>
-                <QuestionFigure image={questions[currentQ].image} style={{ margin: isMobile ? '-8px 0 20px' : '-14px 0 28px' }} />
+                <p style={{...styles.qText, ...(isMobile ? styles.qTextMobile : {})}}><LatexText text={questions[currentQ].question} compactSpacing="half" /></p>
+                <QuestionFigure image={questions[currentQ].image} style={{ margin: isMobile ? '-4px 0 16px' : '-6px 0 20px' }} />
                 {questions[currentQ].type === 'Objective' ? (
                   <div style={{ ...styles.optionsGrid, ...(hasOnlyFigures(questions[currentQ].options) ? { gridTemplateColumns: '1fr 1fr' } : {}) }}>
                     {(questions[currentQ].options || []).map((opt, idx) => (
                       <div key={idx} style={{...styles.optCard, ...(isMobile ? styles.optCardMobile : {}), border: answers[currentQ] === idx ? '2px solid #6366f1' : '1px solid #e2e8f0', background: answers[currentQ] === idx ? '#f5f7ff' : '#fff'} } onClick={() => handleOptionSelect(idx)}>
                         <span style={{...styles.optLabel, background: answers[currentQ] === idx ? '#6366f1' : '#f1f5f9', color: answers[currentQ] === idx ? '#fff' : '#1e293b'}}>{String.fromCharCode(65 + idx)}</span>
-                        <OptionContent value={opt} label={String.fromCharCode(65 + idx)} compactSpacing />
+                        <OptionContent value={opt} label={String.fromCharCode(65 + idx)} compactSpacing="half" />
                       </div>
                     ))}
                   </div>
@@ -1236,7 +1250,7 @@ const TestPortal = ({ testData, onExit }) => {
                       <div style={styles.previewStrip}>
                         {(uploads[currentQ] || []).map((file, fIdx) => (
                           <div key={fIdx} style={styles.thumbWindow} onClick={() => setSelectedPreview(file)}>
-                            <button style={styles.delBtn} onClick={(e) => { e.stopPropagation(); handleFileUploadReset(fIdx); }}>❌</button>
+                            <button style={styles.delBtn} onClick={(e) => { e.stopPropagation(); handleFileUploadReset(fIdx); }} aria-label="Remove this file"><Icon name="close" size={12} /></button>
                             {file.type.includes('image') ? <img src={file.url} style={styles.thumbImg} alt="Thumbnail"/> : <div style={styles.pdfIcon}>PDF</div>}
                           </div>
                         ))}
@@ -1252,37 +1266,26 @@ const TestPortal = ({ testData, onExit }) => {
               </div>
             )}
           </div>
+
+          {!isMobile && (
+            <div style={styles.actionBar}>
+              <button style={{...styles.actionBtn, ...(currentQ === 0 ? { opacity: 0.4, cursor: 'not-allowed' } : {})}} disabled={currentQ === 0} onClick={handlePrevNavigation}><Icon name="back" size={16} /> Previous</button>
+              <button style={{...styles.actionBtn, ...styles.reviewBtn, ...(isMarked ? styles.mobileReviewBtnActive : {})}} onClick={toggleMarkReview}><Icon name="bookmark" size={15} /> {isMarked ? 'Unmark Review' : 'Mark for Review'}</button>
+              <span style={{ flex: 1 }} />
+              <button style={{...styles.actionBtn, ...styles.nextBtn}} onClick={handleNextNavigation}>{isLastQuestion ? 'Finish Test' : 'Save & Next'} <Icon name="next" size={16} /></button>
+            </div>
+          )}
         </div>
 
         {!isMobile && (
           <aside style={styles.paletteSection}>
             <div style={styles.palHeader}>Questions</div>
-            <div style={styles.pGridScroll}>
-              {questions.map((qObj, i) => {
-                const isLocked = isSectionalTimed && qObj.sectionIndex !== currentSectionIdx;
-                return (
-                  <div key={i} 
-                     onClick={() => {
-                       if (isLocked) {
-                         alert("You can only open the questions of the section you are in.");
-                         return;
-                       }
-                       setCurrentQ(i);
-                     }}
-                     style={{
-                       ...styles.pNum, 
-                       background: getPelletColors(i, isLocked).bg,
-                       color: getPelletColors(i, isLocked).color,
-                       borderColor: currentQ === i ? '#6366f1' : '#e2e8f0',
-                       cursor: isLocked ? 'not-allowed' : 'pointer',
-                       opacity: isLocked ? 0.6 : 1
-                     }}
-                  >
-                    {i + 1}
-                  </div>
-                );
-              })}
-            </div>
+            <QuestionPalette groups={paletteGroups} currentIndex={currentQ} columns={5} background="#f8fafc" onPick={setCurrentQ} onPickSection={handleSectionSwitch} />
+            {isSectionalTimed && (
+              <div style={styles.drawerSubmitBar}>
+                <button onClick={handleSubmitSection} style={styles.drawerSubmitBtn}>{submitSectionLabel}</button>
+              </div>
+            )}
           </aside>
         )}
       </div>
@@ -1294,17 +1297,18 @@ const TestPortal = ({ testData, onExit }) => {
             style={{...styles.mobilePrevBtn, ...(currentQ === 0 ? {opacity: 0.4, cursor: 'not-allowed'} : {})}}
             disabled={currentQ === 0}
             onClick={handlePrevNavigation}
+            aria-label="Previous question"
           >
-            ◀
+            <Icon name="back" />
           </button>
           <button
-            style={{...styles.mobileReviewBtn, ...(markedForReview.includes(currentQ) ? styles.mobileReviewBtnActive : {})}}
+            style={{...styles.mobileReviewBtn, ...(isMarked ? styles.mobileReviewBtnActive : {})}}
             onClick={toggleMarkReview}
           >
-            {markedForReview.includes(currentQ) ? 'Unmark Review' : 'Mark for Review'}
+            {isMarked ? 'Unmark Review' : 'Mark for Review'}
           </button>
           <button style={styles.mobileNextBtn} onClick={handleNextNavigation}>
-            {currentQ === questions.length - 1 ? "Finish 🏁" : "Save & Next"}
+            {isLastQuestion ? 'Finish Test' : 'Save & Next'}
           </button>
         </div>
       )}
@@ -1321,36 +1325,8 @@ const TestPortal = ({ testData, onExit }) => {
           <div style={styles.drawerPanel}>
             <div style={styles.drawerHeader}>
               <strong>Question Palette</strong>
-              <button onClick={() => setShowDrawer(false)} style={{background:'none', border:'none', fontSize:'1.3rem', cursor:'pointer', color:'#64748b'}}>✕</button>
+              <button onClick={() => setShowDrawer(false)} aria-label="Close" style={{background:'none', border:'none', padding:'4px', cursor:'pointer', color:'#64748b'}}><Icon name="close" size={20} /></button>
             </div>
-
-            {hasSections && (
-              <div style={styles.drawerTabsRow}>
-                {data.sections.map((sec, secIdx) => {
-                  const isActive = secIdx === activeSectionForDisplay;
-                  const isLockedTab = isSectionalTimed && secIdx !== currentSectionIdx;
-                  return (
-                    <button
-                      key={secIdx}
-                      onClick={() => handleSectionSwitch(secIdx)}
-                      disabled={isSectionalTimed}
-                      style={{
-                        ...styles.sectionTab,
-                        ...(isActive ? styles.sectionTabActive : {}),
-                        ...(isLockedTab ? styles.sectionTabDisabled : {}),
-                        cursor: isSectionalTimed ? 'not-allowed' : 'pointer'
-                      }}
-                    >
-                      {sec.name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {questions[currentQ] && (
-              <div style={styles.drawerSectionTitle}>{questions[currentQ].sectionName || data.title}</div>
-            )}
 
             <div style={styles.drawerStatsBox}>
               <div style={styles.drawerStatRow}>
@@ -1363,44 +1339,13 @@ const TestPortal = ({ testData, onExit }) => {
               </div>
             </div>
 
-            <div style={styles.drawerGridScroll}>
-              {questions.map((qObj, i) => {
-                const isLocked = isSectionalTimed && qObj.sectionIndex !== currentSectionIdx;
-                return (
-                  <div key={i}
-                     onClick={() => {
-                       if (isLocked) {
-                         alert("You can only open the questions of the section you are in.");
-                         return;
-                       }
-                       setCurrentQ(i);
-                       setShowDrawer(false);
-                     }}
-                     style={{
-                       ...styles.drawerPNum,
-                       background: getPelletColors(i, isLocked).bg,
-                       color: getPelletColors(i, isLocked).color,
-                       borderColor: currentQ === i ? '#6366f1' : '#e2e8f0',
-                       cursor: isLocked ? 'not-allowed' : 'pointer',
-                       opacity: isLocked ? 0.6 : 1
-                     }}
-                  >
-                    {i + 1}
-                  </div>
-                );
-              })}
-            </div>
+            <QuestionPalette groups={paletteGroups} currentIndex={currentQ} columns={6} background="#fff"
+              onPick={(i) => { setCurrentQ(i); setShowDrawer(false); }} onPickSection={handleSectionSwitch} />
 
             <div style={styles.drawerSubmitBar}>
-              {isSectionalTimed ? (
-                <button onClick={() => { setShowDrawer(false); handleSubmitSection(); }} style={styles.drawerSubmitBtn}>
-                  {currentSectionIdx >= data.sections.length - 1 ? "Finish Test 🏁" : "Submit Section ✅"}
-                </button>
-              ) : (
-                <button onClick={() => { setShowDrawer(false); setShowSummary(true); }} style={styles.drawerSubmitBtn}>
-                  Submit Test
-                </button>
-              )}
+              {isSectionalTimed
+                ? <button onClick={handleSubmitSection} style={styles.drawerSubmitBtn}>{submitSectionLabel}</button>
+                : <button onClick={() => { setShowDrawer(false); setShowSummary(true); }} style={styles.drawerSubmitBtn}>Submit Test</button>}
             </div>
           </div>
         </>
@@ -1409,7 +1354,7 @@ const TestPortal = ({ testData, onExit }) => {
       {showSummary && (
         <div style={styles.overlay}>
           <div style={{...styles.modalSummary, ...(isMobile ? {width:'90vw', padding:'24px 20px'} : {})}}>
-            <div style={styles.summaryTimerHeader}>Time left: <strong style={{color:'#ef4444'}}>{formatTime(globalTimeLeft)}</strong></div>
+            <div style={styles.summaryTimerHeader}>Time left: <strong style={{color:'#ef4444'}}>{formatTime(isSectionalTimed ? sectionTimeLeft : globalTimeLeft)}</strong></div>
             <h2 style={{margin:'20px 0'}}>Submit your test?</h2>
             <div style={styles.summaryGrid}>
               <div style={styles.sumCard}><span>Total questions</span><strong>{questions.length}</strong></div>
@@ -1426,19 +1371,36 @@ const TestPortal = ({ testData, onExit }) => {
       )}
 
       {isPaused && (
-        <div style={styles.overlay}>
-          <div style={{...styles.modal, ...(isMobile ? {width:'88vw', padding:'28px 22px'} : {})}}>
-            <h2>Test paused</h2>
-            <p style={{marginBottom:'15px', fontWeight:'600'}}>Do you want to save this test and finish it later?</p>
-            <div style={styles.pauseWarningBox}>
-              <p style={styles.pauseWarningLine}>📎 Any uploaded photos won't be saved — you'll need to re-upload them for subjective questions when you resume.</p>
-            </div>
-            <div style={{display:'flex', flexDirection:'column', gap:'12px'}}>
-              <button onClick={handleSaveForLater} disabled={isSavingForLater} style={styles.priBtn}>{isSavingForLater ? 'Saving...' : 'Save for later'}</button>
-              <button onClick={() => setIsPaused(false)} style={styles.secBtnSmall}>Continue test</button>
-            </div>
-          </div>
-        </div>
+        <TestBox
+          title="Test paused"
+          text="Do you want to save this test and finish it later?"
+          note={questions.some(isWritten) ? "Photos you uploaded are not saved. You will have to upload them again when you continue." : null}
+          actions={[
+            { label: isSavingForLater ? 'Saving...' : 'Save for later', onClick: handleSaveForLater, disabled: isSavingForLater, primary: true },
+            { label: 'Continue test', onClick: () => setIsPaused(false) }
+          ]}
+        />
+      )}
+
+      {askSubmitSection && !isPaused && sectionNow && (
+        <TestBox
+          title={isLastSection ? 'Submit section and test?' : 'Submit this section?'}
+          text={isLastSection
+            ? 'This is the last section. Your whole test will be submitted.'
+            : `You cannot come back to "${sectionNow.name}". The next section, "${data.sections[currentSectionIdx + 1].name}", starts right away.`}
+          actions={[
+            { label: isLastSection ? 'Submit Section and Test' : 'Submit Section', onClick: () => handleSectionTimeout(), primary: true },
+            { label: 'Go back', onClick: closeAskSubmitSection }
+          ]}
+        />
+      )}
+
+      {sectionOver && (
+        <TestBox
+          title="Section time is over"
+          text={`The time for "${sectionOver.name}" is over. Next section: "${sectionOver.next}".`}
+          actions={[{ label: 'Start next section', onClick: () => setSectionOver(null), primary: true }]}
+        />
       )}
 
       {selectedPreview && (
@@ -1500,45 +1462,31 @@ const TestPortal = ({ testData, onExit }) => {
 };
 
 const styles = { 
-  portalContainer: { height: '100vh', display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }, 
-  topBarStyle: { height:'65px', borderBottom:'1px solid #e2e8f0', display:'flex', alignItems:'center', justifyContent:'space-between', padding:'0 25px', flexShrink:0 }, 
-  headerLeft: { display:'flex', alignItems:'center', gap:'20px' }, 
-  testTitle: { fontWeight:'800', fontSize:'1.1rem', display:'flex', alignItems:'center' }, 
-  headerRight: { display:'flex', alignItems:'center', gap:'15px' }, 
-  timerBox: { background:'#f8fafc', border:'1px solid #e2e8f0', padding:'5px 15px', borderRadius:'8px', textAlign:'center', minWidth: '120px' }, 
-  timerLabel: { fontSize:'0.55rem', color:'#94a3b8', display:'block', fontWeight:'800' }, 
-  pauseBtn: { padding:'8px 15px', borderRadius:'8px', border:'1px solid #e2e8f0', background:'#fff', cursor:'pointer', fontWeight:'600' }, 
+  // fixed: the app's own margins around a page must not push the buttons off the screen
+  portalContainer: { position: 'fixed', inset: 0, zIndex: 40, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }, 
+  topBarStyle: { height:'56px', borderBottom:'1px solid #e2e8f0', display:'flex', alignItems:'center', justifyContent:'space-between', gap:'20px', padding:'0 24px', flexShrink:0 },
+  headerLeft: { flex:1, minWidth:0 },
+  testTitle: { display:'flex', alignItems:'center', gap:'10px', minWidth:0, whiteSpace:'nowrap', fontWeight:'800', fontSize:'1.05rem', color:'#1e293b' },
+  testTitleText: { minWidth:0, overflow:'hidden', textOverflow:'ellipsis' },
+  sectionChip: { flexShrink:0, maxWidth:'45%', overflow:'hidden', textOverflow:'ellipsis', fontSize:'0.82rem', background:'#e0e7ff', color:'#4338ca', padding:'3px 9px', borderRadius:'6px' },
+  headerRight: { display:'flex', alignItems:'center', gap:'12px', flexShrink:0, whiteSpace:'nowrap' },
+  timerBox: { background:'#f8fafc', border:'1px solid #e2e8f0', padding:'5px 14px', borderRadius:'8px', textAlign:'center', minWidth:'100px', lineHeight:1.25, fontWeight:'800', fontVariantNumeric:'tabular-nums', color:'#1e293b' },
+  timerLabel: { fontSize:'0.6rem', color:'#64748b', display:'block', fontWeight:'800' },
+  pauseBtn: { display:'flex', alignItems:'center', gap:'6px', padding:'8px 15px', borderRadius:'8px', border:'1px solid #e2e8f0', background:'#fff', color:'#1e293b', cursor:'pointer', fontWeight:'700' },
   submitBtn: { padding:'10px 20px', borderRadius:'8px', background:'#22c55e', color:'#fff', border:'none', cursor: 'pointer', fontWeight:'800' }, 
-  controlCenterFrame: { background: '#fcfdfe', borderBottom: '1px solid #e2e8f0', padding: '15px 40px', flexShrink: 0, position: 'sticky', top: 0, zIndex: 20 }, 
-  qInfoLine: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }, 
-  qBadge: { fontWeight:'800', color:'#6366f1', fontSize:'0.9rem' }, 
-  marksGroup: { display:'flex', alignItems:'center', gap:'15px', fontWeight:'800', fontSize:'0.75rem' }, 
-  buttonActionLine: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' }, 
-  leftActions: { display: 'flex', gap: '10px', alignItems: 'center' }, 
-  stopwatchBadge: { background: '#f0f9ff', color: '#0369a1', padding: '6px 12px', borderRadius: '8px', fontWeight: '800', fontSize: '0.85rem', border: '1px solid #bae6fd' }, 
-  rightActions: { display: 'flex', gap: '10px' }, 
   secBtnSmall: { background: '#fff', border: '1px solid #e2e8f0', padding: '8px 15px', borderRadius: '8px', color: '#64748b', fontWeight: '700', cursor: 'pointer', fontSize: '0.8rem' }, 
-  navBtn: { background: '#fff', border: '1px solid #6366f1', padding: '8px 20px', borderRadius: '8px', color: '#6366f1', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }, 
   priBtn: { background: '#6366f1', color: '#fff', border: 'none', padding: '10px 25px', borderRadius: '10px', fontWeight: '800', cursor: 'pointer' }, 
   mainLayout: { display:'flex', flex:1, overflow:'hidden' }, 
-  sectionTabsBar: { display:'flex', alignItems:'center', justifyContent:'space-between', gap:'15px', padding:'10px 25px', borderBottom:'1px solid #e2e8f0', background:'#f8fafc', flexShrink:0 }, 
-  sectionTabsScroll: { display:'flex', alignItems:'center', gap:'8px', overflowX:'auto' }, 
-  sectionTab: { padding:'7px 16px', borderRadius:'8px', border:'1px solid #e2e8f0', background:'#fff', color:'#475569', fontWeight:'700', fontSize:'0.82rem', whiteSpace:'nowrap', flexShrink:0 }, 
-  sectionTabActive: { background:'#000000', color:'#ffffff', border:'1px solid #000000' }, 
-  sectionTabDisabled: { opacity:0.45 }, 
-  submitSectionBtn: { padding:'8px 16px', borderRadius:'8px', border:'none', background:'#16a34a', color:'#fff', fontWeight:'800', fontSize:'0.82rem', whiteSpace:'nowrap', flexShrink:0, cursor:'pointer' }, 
-  pauseWarningBox: { background:'#fffbeb', border:'1px solid #fde68a', borderRadius:'10px', padding:'12px 14px', marginBottom:'22px', textAlign:'left' }, 
-  pauseWarningLine: { fontSize:'0.82rem', color:'#92400e', fontWeight:'600', margin:'4px 0', lineHeight:'1.4' }, 
   questionSection: { flex:1, display:'flex', flexDirection:'column', overflow:'hidden' }, 
   qContentScroll: { flex: 1, overflowY: 'auto' }, 
-  qInnerFrame: { padding:'40px 60px', maxWidth:'900px', margin:'0 auto', width:'100%' }, 
-  qText: { fontSize:'1.4rem', lineHeight:'1.6', color:'#1e293b', marginBottom:'35px', fontWeight:'500' }, 
-  optionsGrid: { display:'grid', gap:'12px' }, 
-  optCard: { padding:'18px', borderRadius:'12px', cursor:'pointer', display:'flex', alignItems:'center', gap:'15px', transition:'0.2s' }, 
+  qInnerFrame: { padding:'22px 32px', maxWidth:'900px', width:'100%' },
+  qText: { fontSize:'1.125rem', lineHeight:'1.5', color:'#1e293b', marginBottom:'20px', fontWeight:'500' },
+  optionsGrid: { display:'grid', gap:'9px' },
+  optCard: { padding:'10px 14px', borderRadius:'12px', cursor:'pointer', display:'flex', alignItems:'center', gap:'15px', transition:'0.2s' },
   optLabel: { flexShrink:0, width:'32px', height:'32px', borderRadius:'50%', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'800', fontSize:'0.85rem' }, 
   subjectiveFrame: { background:'#f8fafc', padding:'25px', borderRadius:'15px', border:'1px solid #e2e8f0', display:'flex', flexDirection:'column', gap:'20px' }, 
   uploadSectionTop: { paddingBottom:'20px', borderBottom:'1px solid #e2e8f0' }, 
-  textArea: { width:'100%', height:'250px', border:'none', background:'transparent', outline:'none', fontSize:'1.1rem', resize:'none', padding:'10px' }, 
+  textArea: { width:'100%', height:'250px', border:'none', background:'transparent', outline:'none', fontFamily:'inherit', color:'#1e293b', fontSize:'1.05rem', resize:'none', padding:'10px' }, 
   uploadActions: { display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'15px' }, 
   sectionTitle: { margin:'0 0 10px 0', fontWeight:'700', color:'#475569', fontSize:'0.9rem' }, 
   uploadBtn: { background:'#1e293b', color:'#fff', border:'none', padding:'8px 15px', borderRadius:'8px', cursor:'pointer', fontWeight:'700', fontSize:'0.8rem' }, 
@@ -1561,13 +1509,23 @@ const styles = {
   thumbWindow: { width:'80px', height:'100px', background:'#fff', border:'1px solid #ddd', borderRadius:'6px', position:'relative', overflow:'hidden', flexShrink:0 }, 
   thumbImg: { width:'100%', height:'100%', objectFit:'cover' }, 
   pdfIcon: { height:'100%', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'bold', fontSize:'0.7rem', color:'#64748b' }, 
-  delBtn: { position:'absolute', top:0, right:0, background:'red', color:'#fff', border:'none', width:'20px', height:'20px', cursor:'pointer', fontSize:'10px' }, 
+  delBtn: { position:'absolute', top:0, right:0, background:'#dc2626', color:'#fff', border:'none', width:'22px', height:'22px', cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center' },
   paletteSection: { width:'280px', background:'#f8fafc', borderLeft:'1px solid #e2e8f0', display:'flex', flexDirection:'column' }, 
-  palHeader: { padding:'20px', fontWeight:'800', borderBottom:'1px solid #e2e8f0' }, 
-  pGridScroll: { flex:1, padding:'20px', display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:'8px', overflowY:'auto' }, 
-  pNum: { height:'40px', borderRadius:'8px', border:'1px solid', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'800', fontSize:'0.8rem', transition: 'all 0.2s' }, 
+  palHeader: { padding:'12px 16px', fontWeight:'800', color:'#1e293b', borderBottom:'1px solid #e2e8f0', flexShrink:0 },
+
+  // --- LINE ABOVE THE QUESTION (number, marks, time, report) ---
+  qInfoRow: { display:'flex', alignItems:'center', gap:'18px', padding:'7px 32px', borderBottom:'1px solid #e2e8f0', flexShrink:0, whiteSpace:'nowrap', fontSize:'0.85rem', fontWeight:'700', color:'#64748b' },
+  qInfoRowMobile: { gap:'12px', padding:'7px 16px', fontSize:'0.8rem' },
+  qCount: { color:'#1e293b', fontWeight:'800' },
+  qMarks: { display:'flex', gap:'8px' },
+  qTime: { display:'flex', alignItems:'center', gap:'5px', fontVariantNumeric:'tabular-nums' },
+
+  // --- LAPTOP: BUTTONS BELOW THE QUESTION ---
+  actionBar: { display:'flex', alignItems:'center', gap:'clamp(6px, 0.9vw, 12px)', padding:'10px clamp(14px, 2.4vw, 32px)', borderTop:'1px solid #e2e8f0', flexShrink:0 },
+  actionBtn: { height:'42px', padding:'0 clamp(10px, 1.5vw, 20px)', display:'flex', alignItems:'center', gap:'6px', whiteSpace:'nowrap', borderRadius:'10px', border:'1px solid #6366f1', background:'#fff', color:'#6366f1', fontWeight:'800', fontSize:'0.88rem', cursor:'pointer' },
+  reviewBtn: { borderColor:'#f59e0b', color:'#b45309' },
+  nextBtn: { background:'#6366f1', color:'#fff', padding:'0 clamp(12px, 1.9vw, 26px)' },
   overlay: { position:'fixed', inset:0, background:'rgba(15, 23, 42, 0.9)', zIndex:100, display:'flex', alignItems:'center', justifyContent:'center' }, 
-  modal: { background:'#fff', padding:'40px', borderRadius:'24px', textAlign:'center', width:'380px' }, 
   modalSummary: { background:'#fff', padding:'35px', borderRadius:'24px', width:'520px', textAlign:'center' }, 
   summaryTimerHeader: { background:'#fef2f2', padding:'10px', borderRadius:'10px', fontSize:'1.1rem', fontWeight:'800', marginBottom:'10px', border:'1px solid #fee2e2' }, 
   summaryGrid: { display:'grid', gridTemplateColumns:'1fr 1fr', gap:'15px', marginTop:'20px', textAlign:'left' }, 
@@ -1582,28 +1540,24 @@ const styles = {
   spinner: { width: '50px', height: '50px', border: '5px solid #f1f5f9', borderTop: '5px solid #6366f1', borderRadius: '50%', margin: '0 auto', animation: 'spin 1s linear infinite' },
 
   // --- 📱 MOBILE HEADER ---
-  mobileHeaderBar: { height: '60px', padding: '0 15px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', borderBottom: '1px solid #e2e8f0', flexShrink: 0 },
-  mobilePauseIcon: { width: '38px', height: '38px', borderRadius: '50%', border: '1px solid #e2e8f0', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1rem', flexShrink: 0, cursor: 'pointer' },
+  mobileHeaderBar: { height: '54px', padding: '0 15px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', borderBottom: '1px solid #e2e8f0', flexShrink: 0 },
+  mobilePauseIcon: { width: '38px', height: '38px', borderRadius: '50%', border: '1px solid #e2e8f0', background: '#fff', color: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer' },
   mobileTitleBlock: { flex: 1, textAlign: 'center', overflow: 'hidden' },
   mobileTimerText: { fontWeight: '800', fontSize: '1rem', color: '#1e293b' },
   mobileTestName: { fontSize: '0.7rem', color: '#64748b', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-  mobileHamburger: { width: '38px', height: '38px', borderRadius: '8px', border: '1px solid #e2e8f0', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.1rem', flexShrink: 0, cursor: 'pointer' },
+  mobileHamburger: { width: '38px', height: '38px', borderRadius: '8px', border: '1px solid #e2e8f0', background: '#fff', color: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer' },
 
   // --- 📱 MOBILE PER-QUESTION INFO ROW ---
-  mobileQInfoRow: { padding: '12px 16px', display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid #f1f5f9', flexShrink: 0, position: 'sticky', top: 0, zIndex: 20, background: '#fff' },
-  mobileQNumBadge: { width: '32px', height: '32px', borderRadius: '8px', background: '#6366f1', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '800', fontSize: '0.85rem', flexShrink: 0 },
-  mobileDivider: { width: '1px', height: '22px', background: '#e2e8f0' },
-  mobileStopwatch: { fontSize: '0.82rem', color: '#64748b', fontWeight: '700' },
 
   // --- 📱 MOBILE QUESTION CONTENT OVERRIDES ---
-  qInnerFrameMobile: { padding: '20px 16px', maxWidth: '100%' },
-  qTextMobile: { fontSize: '1.05rem', marginBottom: '22px' },
-  optCardMobile: { padding: '14px' },
+  qInnerFrameMobile: { padding: '14px 16px', maxWidth: '100%' },
+  qTextMobile: { fontSize: '1.05rem', marginBottom: '16px' },
+  optCardMobile: { padding: '10px 12px' },
 
   // --- 📱 MOBILE BOTTOM ACTION BAR ---
   mobileBottomBar: { position: 'fixed', bottom: 0, left: 0, right: 0, background: '#fff', borderTop: '1px solid #e2e8f0', padding: '10px 12px', display: 'flex', gap: '8px', alignItems: 'center', zIndex: 60 },
-  mobilePrevBtn: { width: '44px', height: '46px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#fff', color: '#475569', fontWeight: '800', fontSize: '1rem', flexShrink: 0, cursor: 'pointer' },
-  mobileReviewBtn: { flex: '1 1 0', minWidth: 0, height: '46px', borderRadius: '12px', border: '2px solid #f59e0b', background: '#fff', color: '#f59e0b', fontWeight: '800', fontSize: '0.78rem', padding: '0 4px', cursor: 'pointer' },
+  mobilePrevBtn: { width: '44px', height: '46px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#fff', color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer' },
+  mobileReviewBtn: { flex: '1 1 0', minWidth: 0, height: '46px', borderRadius: '12px', border: '2px solid #f59e0b', background: '#fff', color: '#b45309', fontWeight: '800', fontSize: '0.78rem', padding: '0 4px', cursor: 'pointer' },
   mobileReviewBtnActive: { background: '#f59e0b', color: '#fff' },
   mobileNextBtn: { flex: '1.3 1 0', minWidth: 0, height: '46px', borderRadius: '12px', background: '#6366f1', color: '#fff', border: 'none', fontWeight: '800', fontSize: '0.85rem', cursor: 'pointer' },
 
@@ -1614,12 +1568,8 @@ const styles = {
   drawerOverlay: { position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', zIndex: 150 },
   drawerPanel: { position: 'fixed', top: 0, right: 0, bottom: 0, width: '82vw', maxWidth: '340px', background: '#fff', zIndex: 151, display: 'flex', flexDirection: 'column', boxShadow: '-10px 0 30px rgba(0,0,0,0.15)' },
   drawerHeader: { padding: '18px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 },
-  drawerTabsRow: { display: 'flex', gap: '8px', padding: '14px 16px', overflowX: 'auto', borderBottom: '1px solid #e2e8f0', flexShrink: 0 },
-  drawerSectionTitle: { padding: '14px 16px 6px', fontWeight: '800', fontSize: '0.92rem', color: '#1e293b', flexShrink: 0 },
   drawerStatsBox: { margin: '8px 16px', border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden', flexShrink: 0 },
   drawerStatRow: { display: 'flex', justifyContent: 'space-between', padding: '10px 14px', fontSize: '0.85rem', fontWeight: '700', borderBottom: '1px solid #f1f5f9' },
-  drawerGridScroll: { flex: 1, padding: '14px 16px', display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: '8px', overflowY: 'auto', alignContent: 'start' },
-  drawerPNum: { aspectRatio: '1', borderRadius: '8px', border: '1px solid', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '800', fontSize: '0.78rem' },
   drawerSubmitBar: { padding: '14px 16px', borderTop: '1px solid #e2e8f0', flexShrink: 0 },
   drawerSubmitBtn: { width: '100%', padding: '14px', borderRadius: '10px', background: '#6366f1', color: '#fff', border: 'none', fontWeight: '800', fontSize: '0.95rem', cursor: 'pointer' }
 };

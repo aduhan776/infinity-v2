@@ -56,8 +56,7 @@ const LanguageNote = () => (
 );
 
 const AiTests = ({ onStartTest }) => {
-  const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, building, ai-summary
-  const [aiTestDetails, setAiTestDetails] = useState(null);
+  const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, building
   const [loading, setLoading] = useState(false); 
 
   // 🚨 SYNCHRONOUS MUTEX LOCK REF TO CUT-OFF MULTI-TAP CLICK FLOODS
@@ -168,7 +167,6 @@ const AiTests = ({ onStartTest }) => {
   const location = useLocation();
   const [watchedId, setWatchedId] = useState(null);     // the order the building screen shows
   const [watchNote, setWatchNote] = useState('');
-  const [summaryNote, setSummaryNote] = useState('');   // missing questions, skipped sections
   const [openingId, setOpeningId] = useState(null);
   const watchedOrder = orders.find(o => o.id === watchedId) || null;
   // First screen: what is being built now, else the newest one not looked at yet.
@@ -181,17 +179,19 @@ const AiTests = ({ onStartTest }) => {
     setView('building');
   };
 
-  // A finished test → the summary screen with the Launch button.
+  // A finished test → the page before the test (components/TestIntro.jsx).
+  const isOnPageRef = useRef(true);
+  useEffect(() => { isOnPageRef.current = true; return () => { isOnPageRef.current = false; }; }, []);
   const openReadyTest = async (order) => {
     setOpeningId(order.id);
     try {
       const response = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/ailabs/generated-tests/${encodeURIComponent(order.testId)}`, { method: 'GET' });
       const data = await response.json();
       if (!data.success) throw new Error(data.error);
-      setAiTestDetails(data.test.test_structure);
-      setSummaryNote(orderNote(order));
-      setView('ai-summary');
+      if (!isOnPageRef.current) return; // the student went somewhere else meanwhile
       markSeen([order.id]);
+      // note: missing questions, skipped sections
+      onStartTest({ ...data.test.test_structure, note: orderNote(order) });
     } catch (err) {
       console.error("Could not open the finished test:", err);
       setView('selection');
@@ -1783,29 +1783,6 @@ const AiTests = ({ onStartTest }) => {
           <BuildingCard order={watchedOrder} title="Your test is being built" note={watchNote} onBack={() => setView('selection')} />
         </div>
       )}
-
-      {view === 'ai-summary' && (
-        <div style={formWrapper} className="ai-form-wrapper">
-          <div style={{ ...formCard, maxWidth: '460px', textAlign: 'center' }}>
-            <h2 style={{ color: '#1e293b', margin: 0, fontWeight: '900' }}>Your test is ready</h2>
-            <p style={{ fontSize: '0.82rem', color: ACCENT, fontWeight: 'bold', letterSpacing: '0.5px', marginTop: '4px' }}>Test ID: {aiTestDetails.id}</p>
-            <div style={summaryVaultBox}>
-              <div style={sumLine}><span>Test:</span> <strong>{aiTestDetails.title}</strong></div>
-              <div style={sumLine}><span>Type:</span> <strong>{aiTestDetails.mode}</strong></div>
-              <div style={sumLine}><span>Questions:</span> <b>{aiTestDetails.questions}</b></div>
-              <div style={sumLine}><span>Time:</span> <strong>{aiTestDetails.time} mins</strong></div>
-            </div>
-            {summaryNote && (
-              <p data-testid="summary-note" style={{ color: '#92400e', background: '#fef3c7', borderRadius: '8px', padding: '9px 12px', fontSize: '0.8rem', fontWeight: '600', lineHeight: '1.5', margin: '0 0 14px 0' }}>{summaryNote}</p>
-            )}
-                       
-            <button onClick={() => onStartTest(aiTestDetails)} style={{ ...actionBtn, background: ACCENT, padding: '14px', fontSize: '1rem', marginBottom: '12px', width: '100%', borderRadius: '12px' }}>
-              Start Test 
-            </button>
-            <button onClick={() => setView('selection')} style={{ ...cancelBtn, width: '100%', marginTop: '12px' }}>Not now</button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
@@ -1817,7 +1794,7 @@ const selectionGrid = { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', 
 // two pages read as one product even though their units differ (questions here,
 // sessions there).
 const quotaBadgeStyle = { background: '#e0e7ff', color: ACCENT, padding: '8px 18px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '700', whiteSpace: 'nowrap', border: '1px solid #c7d2fe' };
-const cardHeaderRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '14px' }; const leftCardTitle = { margin: '0 0 8px 0', fontSize: '1.4rem', color: '#0f172a', fontWeight: '800', letterSpacing: '-0.5px' }; const cleanBulletList = { listStyleType: 'none', padding: 0, margin: '0 0 20px 0', display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', flex: 1 }; const bulletItemRow = { display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '0.92rem', color: '#475569', fontWeight: '500', lineHeight: '1.5' }; const fullMockCardStyle = { background: '#ffffff', padding: '26px', borderRadius: '24px', border: '1px solid #e2e8f0', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', boxShadow: '0 6px 24px rgba(79, 70, 229, 0.14)' }; const indigoIconFrame = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0e7ff', border: '1px solid #c7d2fe' }; const indigoBadge = { background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' }; const indigoActionBtn = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' }; const topicMockCardStyle = { background: '#ffffff', padding: '26px', borderRadius: '24px', border: '1px solid #e2e8f0', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', boxShadow: '0 6px 24px rgba(16, 185, 129, 0.14)' }; const emeraldIconFrame = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#d1fae5', border: '1px solid #a7f3d0' }; const emeraldBadge = { background: '#d1fae5', color: '#065f46', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' }; const emeraldActionBtn = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#10b981', boxShadow: '0 4px 12px rgba(16, 185, 129, 0.15)' }; const actionBtn = { border: 'none', color: '#fff', padding: '11px 24px', borderRadius: '10px', fontWeight: '800', cursor: 'pointer', transition: '0.2s', width: '100%' }; const formWrapper = { display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '80vh', padding: '20px', background: '#ffffff', fontFamily: 'Inter, sans-serif' }; const formCard = { background: '#fff', padding: '26px', borderRadius: '24px', border: '1px solid #EDEBF5', width: '100%', maxWidth: '600px', boxShadow: '0 10px 30px rgba(112, 101, 186, 0.08)' }; const labelStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }; const mandatoryStar = { color: '#ef4444', fontWeight: '900' }; const miniLabel = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '4px', textTransform: 'uppercase' }; const inputStyle = { width: '100%', padding: '11px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '1rem', outline: 'none', marginBottom: '12px', background: '#F8F7FC', fontWeight: '600', color: '#1e293b', boxSizing: 'border-box' }; const flexRow = { display: 'flex', gap: '14px', alignItems: 'center', marginBottom: '2px' }; const nestedBox = { background: '#F8F7FC', padding: '14px', borderRadius: '16px', border: '1px solid #E4E1F5', marginBottom: '16px' }; const addSecBtn = { width: '100%', padding: '10px', background: ACCENT, color: '#fff', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const secBadgeRow = { display: 'flex', justifyContent: 'space-between', background: '#fff', padding: '10px 15px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '0.85rem', fontWeight: '600' }; const cancelBtn = { padding: '12px 24px', background: '#F1EFFA', color: '#475569', border: 'none', borderRadius: '12px', fontWeight: '700', cursor: 'pointer' }; const summaryVaultBox = { background: '#F8F7FC', border: '1px solid #E4E1F5', padding: '20px', borderRadius: '16px', textAlign: 'left', margin: '20px 0 30px 0' }; const sumLine = { display: 'flex', justifyContent: 'space-between', padding: '10px 0', borderBottom: '1px solid #f1f5f9', fontSize: '0.9rem', fontWeight: '500' }; const modeToggleRow = { display: 'flex', gap: '10px', background: '#F1EFFA', padding: '5px', borderRadius: '12px', marginBottom: '15px' }; const modeBtn = { flex: 1, padding: '10px', border: 'none', borderRadius: '10px', cursor: 'pointer', fontWeight: '700', fontSize: '0.85rem', transition: '0.3s' }; 
+const cardHeaderRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '14px' }; const leftCardTitle = { margin: '0 0 8px 0', fontSize: '1.4rem', color: '#0f172a', fontWeight: '800', letterSpacing: '-0.5px' }; const cleanBulletList = { listStyleType: 'none', padding: 0, margin: '0 0 20px 0', display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', flex: 1 }; const bulletItemRow = { display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '0.92rem', color: '#475569', fontWeight: '500', lineHeight: '1.5' }; const fullMockCardStyle = { background: '#ffffff', padding: '26px', borderRadius: '24px', border: '1px solid #e2e8f0', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', boxShadow: '0 6px 24px rgba(79, 70, 229, 0.14)' }; const indigoIconFrame = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0e7ff', border: '1px solid #c7d2fe' }; const indigoBadge = { background: '#e0e7ff', color: '#4f46e5', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' }; const indigoActionBtn = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#4f46e5', boxShadow: '0 4px 12px rgba(79, 70, 229, 0.15)' }; const topicMockCardStyle = { background: '#ffffff', padding: '26px', borderRadius: '24px', border: '1px solid #e2e8f0', cursor: 'pointer', transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', boxShadow: '0 6px 24px rgba(16, 185, 129, 0.14)' }; const emeraldIconFrame = { width: '48px', height: '48px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#d1fae5', border: '1px solid #a7f3d0' }; const emeraldBadge = { background: '#d1fae5', color: '#065f46', padding: '4px 10px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '700', letterSpacing: '0.2px' }; const emeraldActionBtn = { border: 'none', color: '#fff', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.92rem', cursor: 'pointer', transition: '0.2s', width: '100%', background: '#10b981', boxShadow: '0 4px 12px rgba(16, 185, 129, 0.15)' }; const actionBtn = { border: 'none', color: '#fff', padding: '11px 24px', borderRadius: '10px', fontWeight: '800', cursor: 'pointer', transition: '0.2s', width: '100%' }; const formWrapper = { display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '80vh', padding: '20px', background: '#ffffff', fontFamily: 'Inter, sans-serif' }; const formCard = { background: '#fff', padding: '26px', borderRadius: '24px', border: '1px solid #EDEBF5', width: '100%', maxWidth: '600px', boxShadow: '0 10px 30px rgba(112, 101, 186, 0.08)' }; const labelStyle = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }; const mandatoryStar = { color: '#ef4444', fontWeight: '900' }; const miniLabel = { display: 'block', fontSize: '0.75rem', fontWeight: 'bold', color: '#475569', marginBottom: '4px', textTransform: 'uppercase' }; const inputStyle = { width: '100%', padding: '11px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '1rem', outline: 'none', marginBottom: '12px', background: '#F8F7FC', fontWeight: '600', color: '#1e293b', boxSizing: 'border-box' }; const flexRow = { display: 'flex', gap: '14px', alignItems: 'center', marginBottom: '2px' }; const nestedBox = { background: '#F8F7FC', padding: '14px', borderRadius: '16px', border: '1px solid #E4E1F5', marginBottom: '16px' }; const addSecBtn = { width: '100%', padding: '10px', background: ACCENT, color: '#fff', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const secBadgeRow = { display: 'flex', justifyContent: 'space-between', background: '#fff', padding: '10px 15px', borderRadius: '10px', border: '1px solid #E4E1F5', fontSize: '0.85rem', fontWeight: '600' }; const cancelBtn = { padding: '12px 24px', background: '#F1EFFA', color: '#475569', border: 'none', borderRadius: '12px', fontWeight: '700', cursor: 'pointer' }; const modeToggleRow = { display: 'flex', gap: '10px', background: '#F1EFFA', padding: '5px', borderRadius: '12px', marginBottom: '15px' }; const modeBtn = { flex: 1, padding: '10px', border: 'none', borderRadius: '10px', cursor: 'pointer', fontWeight: '700', fontSize: '0.85rem', transition: '0.3s' }; 
 
 const miniSectionActionControlBtn = {
   padding: '4px 10px',

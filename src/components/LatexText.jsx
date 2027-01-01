@@ -29,6 +29,16 @@ const LatexText = ({ text, compactSpacing = false }) => {
             return <span key={index}>{token}</span>;
           }
         }
+        // compactSpacing="half": a blank line is only half a line high (test screen).
+        if (compactSpacing === 'half' && token.includes('\n\n')) {
+          return (
+            <span key={index}>
+              {token.split('\n\n').map((part, i) => (
+                <React.Fragment key={i}>{i > 0 && <span style={{ display: 'block', height: '0.55em' }} />}{part}</React.Fragment>
+              ))}
+            </span>
+          );
+        }
         return <span key={index}>{token}</span>;
       })}
     </span>
