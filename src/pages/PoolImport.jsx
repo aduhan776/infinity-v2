@@ -4,6 +4,7 @@ import PoolQuestionCard from '../components/PoolQuestionCard';
 import PoolItemSections from '../components/PoolItemSections';
 import BulkUpload from '../components/BulkUpload';
 import FocusTagsEditor from '../components/FocusTagsEditor';
+import PaperUpload from '../components/PaperUpload';
 import ReportedQuestions from '../components/ReportedQuestions';
 import RefundsDue from '../components/RefundsDue';
 import {
@@ -24,6 +25,7 @@ import { SAMPLE_CSV, SAMPLE_JSON, parseQuestionsCsv, parseQuestionsJson } from '
 //      Similar questions are shown in pairs and the admin decides by hand.
 //   4. Save → backend saves the clean ones; skipped ones stay to be fixed.
 // First tab ("Upload checked file"): one JSON file with many chapters.
+// "Upload test paper": one JSON file = one Test Series paper, goes live as a whole.
 // "Review Gemini questions": check the Gemini-made questions students were served.
 // "Reported": questions students reported, pool questions (BrainFeed, AI Labs)
 // and Test Series papers apart.
@@ -140,6 +142,7 @@ export default function PoolImport() {
 
       <div style={tabRow}>
         <button type="button" style={tab === 'bulk' ? tabOn : tabOff} onClick={() => setTab('bulk')}>Upload checked file</button>
+        <button type="button" style={tab === 'paper' ? tabOn : tabOff} onClick={() => setTab('paper')}>Upload test paper</button>
         <button type="button" style={tab === 'import' ? tabOn : tabOff} onClick={() => setTab('import')}>Import questions</button>
         <button type="button" style={tab === 'review' ? tabOn : tabOff} onClick={() => setTab('review')}>Review Gemini questions</button>
         <button type="button" style={tab === 'reported' ? tabOn : tabOff} onClick={() => setTab('reported')}>Reported{reported && reported.pool + reported.test > 0 ? ` (${reported.pool + reported.test})` : ''}</button>
@@ -147,10 +150,11 @@ export default function PoolImport() {
 
       {loadError && <div style={notice(false)}>{loadError}</div>}
 
-      {/* Both upload tabs stay mounted, so switching tabs does not lose an upload. */}
+      {/* The upload tabs stay mounted, so switching tabs does not lose an upload. */}
       <div style={{ display: tab === 'bulk' ? 'block' : 'none' }}><BulkUpload chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts} onTagsSaved={onTagsSaved} onDownload={downloadText} /></div>
       <div style={{ display: tab === 'import' ? 'block' : 'none' }}><ImportTab subjects={subjects} chapterById={chapterById} counts={counts} mainTarget={mainTarget} reloadCounts={loadCounts}
             geminiKey={key} model={model} onUsage={() => setUsage(getTodayUsage())} onTagsSaved={onTagsSaved} /></div>
+      <div style={{ display: tab === 'paper' ? 'block' : 'none' }}><PaperUpload onDownload={downloadText} /></div>
       {tab === 'review' && <ReviewTab subjects={subjects} chapterById={chapterById} reloadCounts={loadCounts} />}
       {tab === 'reported' && <ReportedQuestions counts={reported} onCounts={setReported} reloadCounts={loadCounts} />}
     </div>

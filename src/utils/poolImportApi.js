@@ -26,6 +26,10 @@ export async function readJson(res) {
 
 const post = async (path, payload) => readJson(await authFetch(`${API}${path}`, { method: 'POST', body: JSON.stringify(payload) }));
 
+// A whole Test Series paper from one file (components/PaperUpload.jsx).
+export const checkPaper = (paper) => post('/api/admin/papers/check', { paper });
+export const publishPaper = (paper) => post('/api/admin/papers/publish', { paper });
+
 const toPayload = (it) => ({
   question: it.q.question, image: it.q.image, options: it.q.options, correctOptionIndex: it.q.correctOptionIndex,
   explanation: it.q.explanation, tags: it.q.tags, ref: it.uid, decisions: it.decisions
