@@ -8,6 +8,7 @@ import LatexText from '../components/LatexText';
 import { isPreviewTest, loadAttempt } from '../utils/attempts';
 import useBackClose from '../hooks/useBackClose';
 import TestSummary from '../components/TestSummary';
+import TestRankings from '../components/TestRankings';
 import { resultStats, sectionKeyOf, shortTitle } from '../utils/resultStats';
 
 const NO_QUESTIONS = [];
@@ -332,51 +333,8 @@ const AnalysisPortal = ({ results, onBack }) => {
     }
   };
 
-  // 🏆 Rankings body — rendered identically by the mobile Rankings tab and
-  // the desktop side panel, so the two can never drift apart and neither
-  // needs its own loading/error treatment. Each host supplies its own
-  // container and heading; this is only the contents.
-  const renderRankingsBody = () => (
-    <>
-      {rankingsLoading && (
-        <p style={{ fontSize: '0.9rem', color: '#64748b', fontWeight: '600', margin: 0 }}>Loading rankings...</p>
-      )}
-
-      {!rankingsLoading && rankingsError && (
-        <p style={{ fontSize: '0.85rem', color: '#dc2626', fontWeight: '700', margin: 0 }}>{rankingsError}</p>
-      )}
-
-      {!rankingsLoading && !rankingsError && rankings && (
-        <>
-          {/* After the first attempt a student has seen the answers, so only that one counts. */}
-          <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: '600', margin: '0 0 12px 0', lineHeight: '1.45' }}>Only the 1st attempt counts for the rank.</p>
-          <div style={{ ...styles.topicSection, ...(isMobile ? styles.topicSectionMobile : {}) }}>
-            {rankings.yourRank ? (
-              <>
-                <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>Your Rank: {rankings.yourRank.rank}/{rankings.yourRank.total_students}</div>
-                <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>Your 1st attempt: {Number(rankings.yourRank.score).toFixed(2)}</div>
-              </>
-            ) : (
-              <div style={{ ...styles.topicBadge, ...(isMobile ? styles.topicBadgeMobile : {}) }}>You haven't attempted this test yet.</div>
-            )}
-          </div>
-
-          <div style={{ ...styles.listGrid, ...(isMobile ? styles.listGridMobile : { gridTemplateColumns: '1fr', gap: '10px' }), marginTop: '12px' }}>
-            {rankings.top10.length === 0 ? (
-              <p style={{ fontSize: '0.85rem', color: '#64748b', fontStyle: 'italic', margin: 0 }}>No one has attempted this test yet.</p>
-            ) : rankings.top10.map((entry, rIdx) => (
-              <div key={rIdx} style={{ ...styles.qCardSmall, ...(isMobile ? styles.qCardSmallMobile : {}), background: '#fff', borderColor: '#e2e8f0' }}>
-                <div style={styles.cardHeader}>
-                  <span style={styles.qNum}>#{entry.rank} {entry.full_name || 'Student'}</span>
-                  <span style={{ fontWeight: '800', color: '#6366f1' }}>{Number(entry.score).toFixed(2)}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-    </>
-  );
+  // 🏆 The same box on the phone tab and in the laptop side panel.
+  const rankingsBox = <TestRankings rankings={rankings} loading={rankingsLoading} error={rankingsError} />;
 
   // 🧭 while resolving via URL (reload/direct hit), or if it failed, show a
   // minimal state instead of falling through to render against empty data.
@@ -540,20 +498,14 @@ const AnalysisPortal = ({ results, onBack }) => {
           paging through Solutions never moves this list, and vice versa. */}
       {!isMobile && isTestSeriesTest && (
         <aside style={styles.rankingsPanelDesktop}>
-          <h2 style={styles.solutionsSectionTitle}>Rankings</h2>
-          {renderRankingsBody()}
+          {rankingsBox}
         </aside>
       )}
 
       </div>
 
       {/* ================= SECTION 3b: RANKINGS — MOBILE TAB (Test Series only) ================= */}
-      {isMobile && activeTab === 'rankings' && isTestSeriesTest && (
-      <div style={{ ...styles.solutionsSection, ...styles.solutionsSectionMobile }}>
-        <h2 style={{ ...styles.solutionsSectionTitle, ...styles.solutionsSectionTitleMobile }}>Rankings</h2>
-        {renderRankingsBody()}
-      </div>
-      )}
+      {isMobile && activeTab === 'rankings' && isTestSeriesTest && rankingsBox}
 
       </div>
 
@@ -746,16 +698,10 @@ const styles = {
   tabBtnActiveMobile: { color: '#4F46E5', borderBottom: '3px solid #4F46E5', fontWeight: 700 },
 
   // ---------- RANKINGS ----------
-  topicSection: { display: 'flex', gap: '10px', marginTop: '20px' },
-  topicSectionMobile: { flexDirection: 'column', gap: '6px', marginTop: '10px' },
-
-  topicBadge: { background: '#f1f5f9', padding: '6px 15px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: '700', color: '#475569', boxSizing: 'border-box' },
-  topicBadgeMobile: { width: '100%', textAlign: 'center', fontSize: '0.72rem', padding: '7px 10px' },
-
   // ---------- SECTION 2: SOLUTIONS ----------
   solutionsSection: { background: '#fff', padding: '30px', borderRadius: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)', width: '100%', boxSizing: 'border-box' },
   splitRowDesktop: { display: 'flex', gap: '30px', alignItems: 'flex-start', width: '100%', boxSizing: 'border-box' },
-  rankingsPanelDesktop: { background: '#fff', padding: '24px', borderRadius: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.05)', width: '340px', flexShrink: 0, boxSizing: 'border-box', position: 'sticky', top: '30px', maxHeight: 'calc(100vh - 60px)', overflowY: 'auto' },
+  rankingsPanelDesktop: { width: '340px', flexShrink: 0, boxSizing: 'border-box', position: 'sticky', top: '30px', maxHeight: 'calc(100vh - 60px)', overflowY: 'auto' },
   solutionsSectionMobile: { padding: '12px', borderRadius: '12px' },
 
   solutionsSectionTitle: { margin: '0 0 20px 0', fontSize: '1.3rem', fontWeight: '900', color: '#1e293b' },
