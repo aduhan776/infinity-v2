@@ -10,7 +10,8 @@ import { authFetch } from '../utils/apiClient';
 const ACCENT = '#7065BA';
 const ENROLLED_GREEN = '#15803d';
 
-const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnalysis, session }) => {
+// goToStart: a number that grows when Test Series is pressed in the menu while it is already open.
+const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFolder, onViewAnalysis, session }) => {
   // 🎯 PASSING DOWN REGISTERED SESSION MATRIX TO PREVENT ADMIN VALUE DRIFTS
   const { isAdmin, loading: adminLoading } = useAdmin(session); 
   
@@ -428,6 +429,14 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
   useBackClose(showAddSectionModal, () => setShowAddSectionModal(false));
   useBackClose(showAddSubGroupModal, () => setShowAddSubGroupModal(false));
 
+  // The series page has no Back button of its own: Back, or Test Series in the
+  // menu, leads to the list of all series.
+  const [seenGoToStart, setSeenGoToStart] = useState(goToStart);
+  if (goToStart !== seenGoToStart) {
+    setSeenGoToStart(goToStart);
+    setView('categories');
+  }
+
   // --- VIEW RENDER 1: HORIZONTAL BRANCHING ALLOCATIONS REEL ---
   if (view === 'categories') {
     const renderCategories = getUniqueCategories();
@@ -701,11 +710,9 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
           @media (max-width: 768px) {
             .content-view { padding-left: 0 !important; padding-right: 0 !important; }
             .ts-container { padding: 10px 6px !important; }
-            .ts-breadcrumb { font-size: 0.62rem !important; }
-            .ts-workspace-title { font-size: 1.15rem !important; }
-            .ts-back-btn { padding: 6px 10px !important; font-size: 0.68rem !important; }
-            .ts-workspace-actions { width: 100% !important; }
-            .ts-workspace-actions button { flex: 1 !important; padding: 9px 6px !important; font-size: 0.72rem !important; }
+            .ts-series-header { margin-bottom: 10px !important; }
+            .ts-series-title { font-size: 1.1rem !important; }
+            .ts-enroll-btn { padding: 8px 12px !important; font-size: 0.75rem !important; }
             .ts-tab-row { gap: 14px !important; margin-bottom: 14px !important; }
             .ts-tab-btn { padding: 8px 2px !important; font-size: 0.7rem !important; }
             .ts-item-row { padding: 12px !important; border-radius: 14px !important; }
@@ -719,41 +726,35 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
             .ts-attempt-row button { width: 100% !important; text-align: center !important; }
           }
         `}</style>
-        <header style={{ marginBottom: '30px' }}>
-          <button className="ts-back-btn" onClick={() => { setSelectedFolder(null); setView('categories'); }} style={backDirectoryLinkBtn}>
-            ← Back to Test Series
-          </button>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: '15px' }}>
-            <div>
-              <div className="ts-breadcrumb" style={breadcrumbTrailRow}>
-                <span>{activeCategory}</span> / <span style={{ color: ACCENT }}>{activeSeries}</span>
-              </div>
-              <h2 className="ts-workspace-title" style={{ fontSize: '1.8rem', fontWeight: '900', color: '#0f172a', margin: '4px 0 0 0' }}>
-                {activeSeries} Workspace
-              </h2>
-            </div>
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }} className="ts-workspace-actions">
-              {/* 📱 Enroll button available right inside the series workspace too,
-                  so the student doesn't have to leave and re-find the card on the hub. */}
-              <button
-                type="button"
-                onClick={() => toggleEnrollSeries(activeSeries)}
-                style={{
-                  ...secondaryActionBtn,
-                  background: subscribedExams.includes(activeSeries) ? '#DCFCE7' : ACCENT,
-                  color: subscribedExams.includes(activeSeries) ? ENROLLED_GREEN : '#ffffff',
-                  border: 'none'
-                }}
-              >
-                {subscribedExams.includes(activeSeries) ? "Enrolled ✓" : "Enroll in Series"}
-              </button>
-              {/* 🛡️ Admin Verification Wrapper */}
-              {isAdmin && (
-                <button onClick={() => setShowAddSectionModal(true)} style={adminSubtleBtn}>+ Add Section Tab</button>
-              )}
-            </div>
+        <header className="ts-series-header" style={seriesHeaderRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h2 className="ts-series-title" style={seriesTitle}>{activeSeries}</h2>
+            <div style={seriesCategory}>{activeCategory}</div>
           </div>
+          <button
+            type="button"
+            className="ts-enroll-btn"
+            onClick={() => toggleEnrollSeries(activeSeries)}
+            style={{
+              ...secondaryActionBtn,
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+              background: subscribedExams.includes(activeSeries) ? '#DCFCE7' : ACCENT,
+              color: subscribedExams.includes(activeSeries) ? ENROLLED_GREEN : '#ffffff',
+              border: 'none'
+            }}
+          >
+            {subscribedExams.includes(activeSeries) ? "Enrolled ✓" : "Enroll"}
+          </button>
         </header>
+
+        {/* 🛡️ Admin Verification Wrapper */}
+        {isAdmin && (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+            <button onClick={() => setShowAddSectionModal(true)} style={adminSubtleBtn}>+ Add Section Tab</button>
+            {activeSubSection && <button onClick={() => setShowAddSubGroupModal(true)} style={adminSubtleBtn}>+ Add Sub-section</button>}
+          </div>
+        )}
 
         {/* ADMIN DRIVEN SECTION TAB REEL BAR */}
         {tabsList.length > 0 && (
@@ -774,12 +775,6 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
                 </button>
               ))}
             </div>
-            {/* 🛡️ Admin Verification Wrapper */}
-            {isAdmin && activeSubSection && (
-              <button onClick={() => setShowAddSubGroupModal(true)} style={{ ...adminSubtleBtn, marginBottom: '6px', whiteSpace: 'nowrap' }}>
-                + Add Sub-section
-              </button>
-            )}
           </div>
         )}
 
@@ -880,7 +875,10 @@ const TestSeries = ({ onStartTest, selectedFolder, setSelectedFolder, onViewAnal
 
 // --- STYLES ARCHITECTURE SCHEMAS MAP ---
 const containerStyle = { padding: '20px 10px', maxWidth: '1200px', margin: '0 auto' }; const headerPanelRow = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }; const monochromeSolidDarkActionBtn = { background: ACCENT, color: '#ffffff', border: 'none', padding: '12px 24px', borderRadius: '12px', fontWeight: '700', fontSize: '0.88rem', cursor: 'pointer' };
-const adminSubtleBtn = { background: '#F1F5F9', color: '#64748b', border: '1px dashed #cbd5e1', padding: '8px 14px', borderRadius: '8px', fontWeight: '700', fontSize: '0.75rem', cursor: 'pointer' }; const horizontalStackColumnLayout = { display: 'flex', flexDirection: 'column', gap: '28px' }; const horizontalCategorySpaceRow = { display: 'flex', flexDirection: 'row', background: '#ffffff', border: '1px solid #EDEBF5', borderRadius: '24px', padding: '24px', alignItems: 'stretch', gap: '24px', boxShadow: '0 4px 18px rgba(112, 101, 186, 0.08)' }; const categoryLeftDescriptorBlock = { width: '220px', flexShrink: 0, borderRight: '1px solid #f1f5f9', paddingRight: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }; const categoryHeadingText = { margin: '0 0 2px 0', fontSize: '1.4rem', fontWeight: '900', color: '#0f172a', letterSpacing: '-0.3px' }; const subLabelMetaDataText = { margin: '0 0 16px 0', fontSize: '0.8rem', color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }; const smallMonochromeOutlineWidgetBtn = { background: '#ffffff', border: `1px solid ${ACCENT}`, color: ACCENT, padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '700', cursor: 'pointer', textAlign: 'center' }; const seriesHorizontalFlexScroller = { display: 'flex', flexDirection: 'row', gap: '16px', width: 'max-content', alignItems: 'center' }; const seriesChronologicalCardBox = { background: '#ffffff', border: '1px solid #EDEBF5', borderRadius: '20px', padding: '22px', width: '210px', flexShrink: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', boxShadow: '0 4px 16px rgba(112, 101, 186, 0.10)' }; const seriesThemeTitleCardHeader = { margin: '0 0 6px 0', fontSize: '1.15rem', fontWeight: '900', color: '#0f172a', lineHeight: '1.3' }; const totalTestCountFooterText = { margin: '0 0 20px 0', fontSize: '0.85rem', color: '#64748b', fontWeight: '600' }; const seriesCardActionContainerLayout = { display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginTop: 'auto' }; const seriesActionBtnStyle = { width: '100%', padding: '10px', borderRadius: '10px', fontSize: '0.8rem', fontWeight: '800', cursor: 'pointer', textAlign: 'center', transition: 'all 0.2s ease', boxSizing: 'border-box' }; const backDirectoryLinkBtn = { background: '#ffffff', border: `1px solid ${ACCENT}`, color: ACCENT, padding: '8px 16px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '700', cursor: 'pointer' }; const breadcrumbTrailRow = { fontSize: '0.8rem', color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }; const tabMenuBarRow = { display: 'flex', gap: '30px', borderBottom: '1px solid #e2e8f0', marginBottom: '25px' }; const tabElementBtn = { background: 'none', border: 'none', padding: '12px 6px', fontWeight: '800', cursor: 'pointer', fontSize: '0.88rem', letterSpacing: '0.3px' }; const testItemInstanceRow = { background: '#ffffff', padding: '20px 24px', borderRadius: '20px', border: '1px solid #EDEBF5', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', boxShadow: '0 3px 12px rgba(112, 101, 186, 0.07)' }; const testTitleHeaderStyle = { margin: 0, fontSize: '1.1rem', color: '#0f172a', fontWeight: '800' }; const statBadge = { fontSize: '0.8rem', color: '#475569', background: '#f1f5f9', padding: '4px 10px', borderRadius: '6px', fontWeight: '700' }; const secondaryActionBtn = { background: '#ffffff', border: '1px solid #cbd5e1', padding: '10px 18px', borderRadius: '10px', color: '#475569', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }; const monochromeLaunchTestBtn = { background: ACCENT, color: '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '10px', cursor: 'pointer', fontWeight: '800', fontSize: '0.82rem' }; const nestedAttemptsScrollerContainer = { background: '#F8F7FC', padding: '16px', borderRadius: '14px', border: `1px dashed ${ACCENT}`, marginTop: '16px' }; const attemptHistoryItemLine = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#ffffff', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }; const emptyStateTextPlaceholder = { textAlign: 'center', color: '#94a3b8', padding: '40px 0', fontSize: '0.88rem', fontWeight: '600', fontStyle: 'italic' }; const modalOverlayStyle = { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(6px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }; const modalContentCardStyle = { background: '#ffffff', padding: '30px', borderRadius: '24px', width: '90%', maxWidth: '400px', border: '1px solid #e2e8f0' }; const inputStyle = { width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '1rem', outline: 'none', boxSizing: 'border-box', marginBottom: '14px', fontWeight: '600' }; const modalConfirmBtn = { flex: 1.3, padding: '12px', background: ACCENT, color: '#ffffff', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const modalCancelBtn = { flex: 1, padding: '12px', background: '#f1f5f9', color: '#475569', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const emptySeriesHorizontalPlaceholder = { color: '#94a3b8', fontSize: '0.85rem', fontStyle: 'italic', fontWeight: '500', paddingLeft: '10px' };
+const seriesHeaderRow = { display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '20px' };
+const seriesTitle = { margin: 0, fontSize: '1.5rem', fontWeight: '800', color: '#0f172a', lineHeight: 1.25, textTransform: 'capitalize', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' };
+const seriesCategory = { marginTop: '1px', fontSize: '0.75rem', fontWeight: '600', color: '#64748b' };
+const adminSubtleBtn = { background: '#F1F5F9', color: '#64748b', border: '1px dashed #cbd5e1', padding: '8px 14px', borderRadius: '8px', fontWeight: '700', fontSize: '0.75rem', cursor: 'pointer' }; const horizontalStackColumnLayout = { display: 'flex', flexDirection: 'column', gap: '28px' }; const horizontalCategorySpaceRow = { display: 'flex', flexDirection: 'row', background: '#ffffff', border: '1px solid #EDEBF5', borderRadius: '24px', padding: '24px', alignItems: 'stretch', gap: '24px', boxShadow: '0 4px 18px rgba(112, 101, 186, 0.08)' }; const categoryLeftDescriptorBlock = { width: '220px', flexShrink: 0, borderRight: '1px solid #f1f5f9', paddingRight: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }; const categoryHeadingText = { margin: '0 0 2px 0', fontSize: '1.4rem', fontWeight: '900', color: '#0f172a', letterSpacing: '-0.3px' }; const subLabelMetaDataText = { margin: '0 0 16px 0', fontSize: '0.8rem', color: '#94a3b8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }; const smallMonochromeOutlineWidgetBtn = { background: '#ffffff', border: `1px solid ${ACCENT}`, color: ACCENT, padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '700', cursor: 'pointer', textAlign: 'center' }; const seriesHorizontalFlexScroller = { display: 'flex', flexDirection: 'row', gap: '16px', width: 'max-content', alignItems: 'center' }; const seriesChronologicalCardBox = { background: '#ffffff', border: '1px solid #EDEBF5', borderRadius: '20px', padding: '22px', width: '210px', flexShrink: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', boxShadow: '0 4px 16px rgba(112, 101, 186, 0.10)' }; const seriesThemeTitleCardHeader = { margin: '0 0 6px 0', fontSize: '1.15rem', fontWeight: '900', color: '#0f172a', lineHeight: '1.3' }; const totalTestCountFooterText = { margin: '0 0 20px 0', fontSize: '0.85rem', color: '#64748b', fontWeight: '600' }; const seriesCardActionContainerLayout = { display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginTop: 'auto' }; const seriesActionBtnStyle = { width: '100%', padding: '10px', borderRadius: '10px', fontSize: '0.8rem', fontWeight: '800', cursor: 'pointer', textAlign: 'center', transition: 'all 0.2s ease', boxSizing: 'border-box' }; const tabMenuBarRow = { display: 'flex', gap: '30px', borderBottom: '1px solid #e2e8f0', marginBottom: '25px' }; const tabElementBtn = { background: 'none', border: 'none', padding: '12px 6px', fontWeight: '800', cursor: 'pointer', fontSize: '0.88rem', letterSpacing: '0.3px' }; const testItemInstanceRow = { background: '#ffffff', padding: '20px 24px', borderRadius: '20px', border: '1px solid #EDEBF5', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', boxShadow: '0 3px 12px rgba(112, 101, 186, 0.07)' }; const testTitleHeaderStyle = { margin: 0, fontSize: '1.1rem', color: '#0f172a', fontWeight: '800' }; const statBadge = { fontSize: '0.8rem', color: '#475569', background: '#f1f5f9', padding: '4px 10px', borderRadius: '6px', fontWeight: '700' }; const secondaryActionBtn = { background: '#ffffff', border: '1px solid #cbd5e1', padding: '10px 18px', borderRadius: '10px', color: '#475569', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }; const monochromeLaunchTestBtn = { background: ACCENT, color: '#ffffff', border: 'none', padding: '10px 20px', borderRadius: '10px', cursor: 'pointer', fontWeight: '800', fontSize: '0.82rem' }; const nestedAttemptsScrollerContainer = { background: '#F8F7FC', padding: '16px', borderRadius: '14px', border: `1px dashed ${ACCENT}`, marginTop: '16px' }; const attemptHistoryItemLine = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#ffffff', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }; const emptyStateTextPlaceholder = { textAlign: 'center', color: '#94a3b8', padding: '40px 0', fontSize: '0.88rem', fontWeight: '600', fontStyle: 'italic' }; const modalOverlayStyle = { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(6px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }; const modalContentCardStyle = { background: '#ffffff', padding: '30px', borderRadius: '24px', width: '90%', maxWidth: '400px', border: '1px solid #e2e8f0' }; const inputStyle = { width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '1rem', outline: 'none', boxSizing: 'border-box', marginBottom: '14px', fontWeight: '600' }; const modalConfirmBtn = { flex: 1.3, padding: '12px', background: ACCENT, color: '#ffffff', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const modalCancelBtn = { flex: 1, padding: '12px', background: '#f1f5f9', color: '#475569', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }; const emptySeriesHorizontalPlaceholder = { color: '#94a3b8', fontSize: '0.85rem', fontStyle: 'italic', fontWeight: '500', paddingLeft: '10px' };
 const subGroupTabBarRow = { display: 'flex', gap: '20px', borderBottom: '1px solid #f1f5f9', marginBottom: '20px', overflowX: 'auto' };
 const subGroupTabBtn = { background: 'none', border: 'none', padding: '8px 2px', fontWeight: '800', cursor: 'pointer', fontSize: '0.76rem', letterSpacing: '0.4px', whiteSpace: 'nowrap' };
 const scrollArrowBtnStyle = { flexShrink: 0, width: '28px', height: '28px', borderRadius: '50%', border: '1px solid #e2e8f0', background: '#ffffff', color: '#0f172a', fontSize: '1.1rem', fontWeight: '900', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, padding: 0 };
