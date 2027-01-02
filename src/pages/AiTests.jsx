@@ -55,7 +55,8 @@ const LanguageNote = () => (
   </p>
 );
 
-const AiTests = ({ onStartTest }) => {
+// goToStart: a number that grows when AI Labs is pressed in the menu while it is already open.
+const AiTests = ({ goToStart = 0, onStartTest }) => {
   const [view, setView] = useState('selection'); // selection, config-full, config-topic, confirm-full, confirm-topic, building
   const [loading, setLoading] = useState(false); 
 
@@ -874,6 +875,12 @@ const AiTests = ({ onStartTest }) => {
   };
 
   const singleFrameLock = ['selection', 'config-topic', 'confirm-topic'].includes(view) || (view === 'config-full' && !fullHasSections);
+
+  const [seenGoToStart, setSeenGoToStart] = useState(goToStart);
+  if (goToStart !== seenGoToStart) {
+    setSeenGoToStart(goToStart);
+    setView('selection');
+  }
 
   // --- 🔙 BACK PRESS: ONE STEP AT A TIME, NESTED (never re-register on back) ---
   // The base hook stays open on EVERY screen except `selection`, so its marker sits

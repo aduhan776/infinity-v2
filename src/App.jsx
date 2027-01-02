@@ -48,18 +48,19 @@ function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const activeTab = location.pathname === '/' ? 'dashboard' : location.pathname.slice(1);
+  // The page that is open already is not opened once more on top of itself (Back
+  // would need one press for each time): it goes to its top, and BrainFeed, Test
+  // Series and AI Labs to their first screen (goToStart grows, the page does the rest).
+  const [goToStart, setGoToStart] = useState(0);
   const setActiveTab = (tab, options) => {
     setShowNotifications(false);
-    navigate('/' + tab, options);
-  };
-  // BrainFeed and Test Series in the menu. Pressed while that page is open, they
-  // lead to its first screen (goToStart grows, the page does the rest).
-  const [goToStart, setGoToStart] = useState(0);
-  const openFromStart = (tab) => {
-    if (tab === 'tests') setTestSeriesFolder(null);
-    if (activeTab !== tab) return setActiveTab(tab);
-    setShowNotifications(false);
+    if (tab !== activeTab) return navigate('/' + tab, options);
     setGoToStart(n => n + 1);
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  };
+  const openTestSeries = () => {
+    setTestSeriesFolder(null);
+    setActiveTab('tests');
   };
   const pageTitle = (ADMIN_PAGES.includes(activeTab) && !isAdmin ? null : PAGE_TITLES[activeTab.toLowerCase()]) ?? PAGE_TITLES.dashboard;
 
@@ -705,7 +706,7 @@ function AppShell() {
                   </svg>
                   Dashboard
                 </button>
-                <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => openFromStart('BrainFeed')}>
+                <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => setActiveTab('BrainFeed')}>
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="M12 6v12"/><path d="M6 12h12"/></svg>
                   BrainFeed
                 </button>
@@ -715,7 +716,7 @@ function AppShell() {
                   </svg>
                   AI Labs
                 </button>
-                <button className={activeTab === 'tests' ? 'active' : ''} onClick={() => openFromStart('tests')}>
+                <button className={activeTab === 'tests' ? 'active' : ''} onClick={openTestSeries}>
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                   Test Series
                 </button>
@@ -828,7 +829,7 @@ function AppShell() {
             } />
             <Route path="/statistics" element={<Statistics />} />
             <Route path="/BrainFeed" element={<BrainFeed goToStart={goToStart} />} />
-            <Route path="/aitests" element={<AiTests onStartTest={startTestHandler} />} />
+            <Route path="/aitests" element={<AiTests goToStart={goToStart} onStartTest={startTestHandler} />} />
             <Route path="/tests" element={
               <TestSeries
                 goToStart={goToStart}
@@ -907,11 +908,11 @@ function AppShell() {
             </svg>
             Dashboard
           </button>
-          <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => openFromStart('BrainFeed')}>
+          <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => setActiveTab('BrainFeed')}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="M12 6v12"/><path d="M6 12h12"/></svg>
             BrainFeed
           </button>
-          <button className={activeTab === 'tests' ? 'active' : ''} onClick={() => openFromStart('tests')}>
+          <button className={activeTab === 'tests' ? 'active' : ''} onClick={openTestSeries}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
             Test Series
           </button>
