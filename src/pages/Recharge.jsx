@@ -181,7 +181,6 @@ export default function Recharge() {
     <div style={{ maxWidth: '980px', margin: '0 auto', padding: isMobile ? '8px 4px 90px' : '10px 10px 40px', fontFamily: 'Inter, sans-serif' }}>
       <div style={{ display: 'flex', alignItems: isMobile ? 'flex-start' : 'center', justifyContent: 'space-between', gap: '12px', flexDirection: isMobile ? 'column' : 'row', marginBottom: '22px' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: isMobile ? '1.5rem' : '1.9rem', fontWeight: 800, color: '#0f172a' }}>Recharge NEUX</h1>
           <p style={{ margin: '6px 0 0', color: '#64748b', fontSize: '0.9rem', fontWeight: 500 }}>
             One balance for everything — BrainFeed session 15 NEUX · AI Labs 1 NEUX per question (Subjective 2). NEUX never expire.
           </p>

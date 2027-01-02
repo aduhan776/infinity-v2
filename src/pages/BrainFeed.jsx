@@ -17,6 +17,7 @@ import { practiceTarget } from '../utils/practiceTarget';
 import SubjectPicker from '../components/SubjectPicker';
 import { ReportButton, ReportDialog } from '../components/ReportQuestion';
 import useQuestionReports from '../hooks/useQuestionReports';
+import useBackClose from '../hooks/useBackClose';
 
 // --- BRAND ACCENT (same indigo used across the app — single source of truth) ---
 const ACCENT = '#7065BA';
@@ -80,7 +81,8 @@ const toFeedQuestion = (q) => ({
   explanation: q.explanation || "Verified conceptual reference."
 });
 
-const BrainFeed = () => {
+// goToStart: a number that grows when BrainFeed is pressed in the menu while it is already open.
+const BrainFeed = ({ goToStart = 0 }) => {
   const navigate = useNavigate();
   const location = useLocation();
   // --- CONFIGURATION FORM STATES (new question engine) ---
@@ -998,6 +1000,15 @@ const BrainFeed = () => {
   };
 
   // 🧭 PHASE 5: BROWSER BACK-BUTTON INTERCEPTION
+  // The form has no Back button of its own: Back, or BrainFeed in the menu,
+  // leads to the first screen.
+  useBackClose(landingView === 'form' && !isFeedActive && !loading && !isReopening, handleBackToChoice);
+  const [seenGoToStart, setSeenGoToStart] = useState(goToStart);
+  if (goToStart !== seenGoToStart) {
+    setSeenGoToStart(goToStart);
+    if (landingView === 'form' || landingView === 'history') setLandingView('choice');
+  }
+
   // While a live feed session is active, browser back should trigger the
   // same exit-confirm flow as the in-app "End Session" button — never
   // silently lose the student's place.
@@ -1427,9 +1438,6 @@ const BrainFeed = () => {
             .ai-selection-grid { grid-template-columns: 1fr !important; gap: 10px !important; }
 
             /* Selection screen: shrink everything so both cards fit without scrolling issues */
-            .ai-select-header { margin-bottom: 10px !important; }
-            .ai-select-title { font-size: 1.3rem !important; letter-spacing: -0.3px !important; }
-            .ai-select-subtitle { font-size: 0.72rem !important; margin-top: 2px !important; }
             .ai-mock-card { padding: 12px !important; border-radius: 16px !important; }
             .ai-card-header-row { margin-bottom: 6px !important; }
             .ai-icon-frame { width: 26px !important; height: 26px !important; border-radius: 8px !important; }
@@ -1446,7 +1454,7 @@ const BrainFeed = () => {
             .content-view {
               padding: 0 !important;
               overflow: hidden !important;
-              height: calc(100dvh - 65px) !important;
+              height: calc(100dvh - 48px - 60px) !important;
             }
           }
           ` : ''}
@@ -1460,7 +1468,6 @@ const BrainFeed = () => {
             <Link to="/recharge" style={{ display: 'inline-flex', alignItems: 'center', marginRight: '10px', padding: '6px 12px', borderRadius: '8px', background: '#0f172a', color: '#ffffff', fontSize: '0.78rem', fontWeight: '700', textDecoration: 'none' }}>+ Recharge</Link>
             <div style={quotaBadgeStyle}>
               {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
-              <span style={{ fontSize: '0.7rem', fontWeight: '600', opacity: 0.75, marginLeft: '6px' }}>· {BRAINFEED_SESSION_NEUX} NEUX per session</span>
             </div>
           </div>
 
@@ -1468,10 +1475,6 @@ const BrainFeed = () => {
             <OrderBanner order={bannerOrder} readyText={bannerOrder.isMore ? 'Your 15 more questions are ready' : 'Your session is ready'} buildingText="Your questions are being prepared" buttonText="Start" busy={openingSessionId === bannerOrder.sessionId} onClick={() => showOrder(bannerOrder)} />
           )}
 
-          <header className="ai-select-header" style={{ textAlign: 'center', marginBottom: '30px' }}>
-            <h1 className="ai-select-title" style={{ fontSize: '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.8px' }}>BrainFeed</h1>
-            <p className="ai-select-subtitle" style={{ color: '#64748b', marginTop: '6px', fontSize: '0.95rem', fontWeight: '500' }}>Choose how you want to practice today</p>
-          </header>
 
           <div style={selectionGridStyle} className="ai-selection-grid">
             <div className="ai-mock-card" style={topicMockCardStyle} onClick={handleOpenNewSessionForm}>
@@ -1570,22 +1573,17 @@ const BrainFeed = () => {
       {/* EXISTING FORM — untouched, just gated behind landingView === 'form' now */}
       {landingView === 'form' && (
         <div style={{ width: '100%', maxWidth: '600px', boxSizing: 'border-box' }}>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
-            <div style={quotaBadgeStyle}>
-              {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
-              <span style={{ fontSize: '0.7rem', fontWeight: '600', opacity: 0.75, marginLeft: '6px' }}>· {BRAINFEED_SESSION_NEUX} NEUX per session</span>
-            </div>
-          </div>
           <div style={{
             ...formCard,
             padding: isMobile ? '18px' : '35px',
             ...(isMobile ? { width: '100%', maxWidth: '100%', height: '100%', border: 'none', borderRadius: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', overflowY: 'auto' } : {})
           }}>
-          <button onClick={handleBackToChoice} style={{ ...backLinkStyle, marginBottom: '12px' }}>← Back</button>
-          <h2 style={{ color: '#0f172a', marginBottom: '5px', fontWeight: '800', letterSpacing: '-0.5px', fontSize: isMobile ? '1.1rem' : '1.5rem', borderLeft: `3px solid ${ACCENT}`, paddingLeft: '12px' }}>Start a BrainFeed Session</h2>
-          <p style={{ color: '#64748b', marginBottom: isMobile ? '12px' : '25px', fontSize: isMobile ? '0.76rem' : '0.9rem', fontWeight: '500', paddingLeft: '15px' }}>
-            Fill in the details to start practicing.
-          </p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: isMobile ? '18px' : '25px' }}>
+            <h2 style={{ color: '#0f172a', margin: 0, fontWeight: '800', letterSpacing: '-0.5px', fontSize: isMobile ? '1.1rem' : '1.5rem', borderLeft: `3px solid ${ACCENT}`, paddingLeft: '12px' }}>Start a Session</h2>
+            <div style={quotaBadgeStyle}>
+              {neuxBalance === null ? 'Loading...' : `${neuxBalance} NEUX`}
+            </div>
+          </div>
           
           <div style={{ ...flexRow, flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : 'flex-start', gap: isMobile ? '0px' : '15px', marginBottom: isMobile ? '0' : flexRow.marginBottom }}>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -1640,7 +1638,7 @@ const BrainFeed = () => {
                 cursor: cooldown > 0 ? 'not-allowed' : 'pointer'
               }}
             >
-              {cooldown > 0 ? `Please wait ${cooldown}s to retry` : "Start Practice"}
+              {cooldown > 0 ? `Please wait ${cooldown}s to retry` : `Start Practice (${BRAINFEED_SESSION_NEUX} NEUX)`}
             </button>
           </div>
           </div>

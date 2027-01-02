@@ -904,8 +904,8 @@ const AiTests = ({ onStartTest }) => {
         }
         @media (max-width: 768px) {
           .content-view { padding-left: 0 !important; padding-right: 0 !important; }
-          .ai-container { padding: 16px 0px !important; }
-          .ai-selection-grid { grid-template-columns: 1fr !important; gap: 8px !important; margin-top: 12px !important; }
+          .ai-container { padding: 4px 0 8px !important; }
+          .ai-selection-grid { grid-template-columns: 1fr !important; gap: 8px !important; margin-top: 6px !important; }
           .ai-flex-row { gap: 8px !important; flex-wrap: wrap !important; }
           .ai-flex-row > div { flex: 1 1 calc(50% - 4px) !important; min-width: calc(50% - 4px) !important; box-sizing: border-box !important; }
           .ai-form-wrapper { padding: 0 !important; min-height: auto !important; align-items: stretch !important; }
@@ -914,9 +914,6 @@ const AiTests = ({ onStartTest }) => {
           .ai-container { background: transparent !important; }
 
           /* 📱 Selection screen: shrink everything so all three cards fit in one frame without scrolling */
-          .ai-select-header { margin-bottom: 6px !important; }
-          .ai-select-title { font-size: 1.2rem !important; letter-spacing: -0.3px !important; }
-          .ai-select-subtitle { font-size: 0.7rem !important; margin-top: 2px !important; }
           .ai-mock-card { padding: 10px 12px !important; border-radius: 14px !important; }
           .ai-card-header-row { margin-bottom: 4px !important; }
           .ai-icon-frame { width: 24px !important; height: 24px !important; border-radius: 7px !important; }
@@ -947,7 +944,7 @@ const AiTests = ({ onStartTest }) => {
           .ai-qs-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 6px !important; }
           .ai-qs-edit-grid input { width: 100% !important; min-width: 0 !important; }
           ${singleFrameLock ? `
-          .content-view { padding: 8px !important; overflow: hidden !important; height: calc(100dvh - 65px) !important; }
+          .content-view { padding: 8px !important; overflow: hidden !important; height: calc(100dvh - 48px - 60px) !important; }
           .ai-container { height: 100% !important; overflow-y: auto !important; }
           ` : ''}
         }
@@ -987,10 +984,6 @@ const AiTests = ({ onStartTest }) => {
           {bannerOrder && (
             <OrderBanner order={bannerOrder} readyText="Your test is ready" buildingText="Your test is being built" buttonText="Open" busy={openingId === bannerOrder.id} onClick={() => showOrder(bannerOrder)} />
           )}
-          <header className="ai-select-header" style={{ textAlign: 'center', marginBottom: '30px' }}>
-            <h1 className="ai-select-title" style={{ fontSize: '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.8px' }}>AI Test Lab</h1>
-            <p className="ai-select-subtitle" style={{ color: '#64748b', marginTop: '6px', fontSize: '0.95rem', fontWeight: '500' }}>Choose how you want to practice and prepare with AI</p>
-          </header>
                    
           <div style={selectionGrid} className="ai-selection-grid">
             <div className="ai-mock-card" style={topicMockCardStyle} onClick={() => setView('config-topic')}>

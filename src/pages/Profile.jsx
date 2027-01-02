@@ -110,9 +110,6 @@ const Profile = () => {
           .pf-container { padding: 12px 4px !important; }
           .pf-grid { grid-template-columns: 1fr !important; gap: 12px !important; }
           .pf-form-row { flex-direction: row !important; gap: 8px !important; }
-          .pf-header { margin-bottom: 14px !important; padding: 0 6px !important; }
-          .pf-header h1 { font-size: 1.3rem !important; }
-          .pf-header p { font-size: 0.7rem !important; margin-top: 2px !important; }
           .pf-badge-card, .pf-settings-card { background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 0 !important; padding: 8px 6px !important; }
           .pf-avatar { width: 60px !important; height: 60px !important; font-size: 1.7rem !important; }
           .pf-name { font-size: 1.05rem !important; margin: 8px 0 2px 0 !important; }
@@ -126,11 +123,6 @@ const Profile = () => {
           .pf-tip { font-size: 0.6rem !important; }
         }
       `}</style>
-      <header className="pf-header" style={{ marginBottom: '35px' }}>
-        <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Student Profile</h1>
-        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '600' }}>Your account details.</p>
-      </header>
-
       <div style={profileWorkspaceGrid} className="pf-grid">
         {/* LEFT CARD: ACCOUNT BADGE SUMMARY */}
         <div style={badgeCard} className="pf-badge-card">

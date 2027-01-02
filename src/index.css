@@ -24,6 +24,14 @@ html {
   width: 100%;
 }
 
+/* Page name in the top bar */
+@font-face {
+  font-family: 'Unbounded';
+  font-weight: 600;
+  font-display: swap;
+  src: url('./assets/fonts/unbounded-latin-600-normal.woff2') format('woff2');
+}
+
 /* 2. Margin/Padding reset taaki layout corner se chipak jaye */
 * {
   margin: 0;

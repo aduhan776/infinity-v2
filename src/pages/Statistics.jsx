@@ -117,9 +117,6 @@ const Statistics = () => {
         @media (max-width: 768px) {
           .content-view { padding-left: 0 !important; padding-right: 0 !important; }
           .stat-container { padding: 10px 6px !important; }
-          .stat-header { margin-bottom: 14px !important; padding: 0 4px !important; }
-          .stat-header h1 { font-size: 1.3rem !important; }
-          .stat-header p { font-size: 0.72rem !important; margin-top: 2px !important; }
           .stat-grid { grid-template-columns: repeat(2, 1fr) !important; gap: 8px !important; margin-bottom: 12px !important; }
           .stat-card { padding: 12px 10px !important; border-radius: 12px !important; }
           .stat-card-label { font-size: 0.58rem !important; margin-bottom: 4px !important; }
@@ -131,11 +128,6 @@ const Statistics = () => {
           .stat-section-sub { font-size: 0.68rem !important; margin-bottom: 14px !important; }
         }
       `}</style>
-      <header className="stat-header" style={{ marginBottom: '35px' }}>
-        <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#1e293b', margin: 0 }}>Your statistics</h1>
-        <p style={{ color: '#64748b', marginTop: '5px', fontWeight: '500' }}>See how your practice and tests are going.</p>
-      </header>
-
       <div style={statsGrid} className="stat-grid">
         <div className="stat-card" style={{ ...cardStyle, background: `linear-gradient(135deg, ${ACCENT}, #4A4380)`, color: '#fff', border: 'none' }}>
           <span className="stat-card-label" style={{ ...cardLabel, color: '#D8D5EE' }}>BrainFeed Practice</span>

@@ -275,11 +275,6 @@ const CustomBuilder = ({ onStartTest }) => {
           .cb-flex-row > * { width: 100% !important; }
         }
       `}</style>
-      <header style={{ marginBottom: '40px' }}>
-        <h1 style={{ fontSize: '2.4rem', fontWeight: '900', color: '#0f172a', margin: 0, letterSpacing: '-0.5px' }}>Custom Test Builder</h1>
-        <p style={{ color: '#64748b', marginTop: '4px', fontWeight: '500' }}>Design personalized evaluation items, question sets, and custom sectional blueprints.</p>
-      </header>
-
       <div style={workspaceGrid} className="cb-workspace-grid">
         
         {/* LEFT COLUMN STACK: VAULT SYSTEM (TOP) & BLUEPRINT PARAMETERS (BOTTOM) */}

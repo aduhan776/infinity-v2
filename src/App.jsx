@@ -23,6 +23,7 @@ import { OrdersProvider } from './context/OrdersContext';
 import { UnfinishedSessionProvider } from './context/UnfinishedSessionContext';
 import { removeOldDeviceCopies } from './utils/autosave';
 import NotificationBell from './components/NotificationBell';
+import RollingTitle from './components/RollingTitle';
 import useBackClose from './hooks/useBackClose';
 import TestRouteGate from './components/TestRouteGate';
 import { grantTestTicket, revokeTestTicket } from './utils/testTicket';
@@ -47,7 +48,18 @@ function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const activeTab = location.pathname === '/' ? 'dashboard' : location.pathname.slice(1);
-  const setActiveTab = (tab, options) => navigate('/' + tab, options);
+  const setActiveTab = (tab, options) => {
+    setShowNotifications(false);
+    navigate('/' + tab, options);
+  };
+  // Pressed while BrainFeed is open: back to its first screen.
+  const [brainFeedStarts, setBrainFeedStarts] = useState(0);
+  const openBrainFeed = () => {
+    if (activeTab !== 'BrainFeed') return setActiveTab('BrainFeed');
+    setShowNotifications(false);
+    setBrainFeedStarts(n => n + 1);
+  };
+  const pageTitle = (ADMIN_PAGES.includes(activeTab) && !isAdmin ? null : PAGE_TITLES[activeTab.toLowerCase()]) ?? PAGE_TITLES.dashboard;
 
   // --- CORE SYSTEM APPLICATION STATES ---
   // 🧭 isTestActive is now derived from the URL, not separate state — a
@@ -458,14 +470,39 @@ function AppShell() {
         .main-content {
           background-color: #ffffff !important;
         }
+        /* The bar on top of every page. It reaches over the side padding of
+           .main-content, from edge to edge. Pages that fill the screen count
+           with its 48px (Dashboard, BrainFeed, AiTests). */
         .top-bar {
-          height: 65px !important;
+          height: 48px !important;
+          flex: none !important;
+          margin: 0 -20px !important;
+          position: relative;
+          z-index: 30;
           background-color: #ffffff !important;
           border-bottom: 1px solid #e2e8f0 !important;
-          padding: 0 32px !important;
+          padding: 0 24px 0 32px !important;
+        }
+        .top-bar-title {
+          flex: 1;
+          min-width: 0;
+          margin: 0;
+          overflow: hidden;
+          font-family: 'Unbounded', 'Inter', sans-serif;
+          font-weight: 600;
+          font-size: 21px;
+          line-height: 30px;
+          color: #0f172a;
+        }
+        .top-bar-title-letters {
+          display: flex;
+          height: 30px;
+          white-space: pre;
+          -webkit-mask: linear-gradient(transparent, #000 22%, #000 78%, transparent);
+          mask: linear-gradient(transparent, #000 22%, #000 78%, transparent);
         }
         .content-view {
-          padding: 32px !important;
+          padding: 12px 32px 32px !important;
           background-color: #ffffff !important;
         }
 
@@ -479,17 +516,20 @@ function AppShell() {
             z-index: 2000 !important;
             transform: translateX(-100%);
             transition: transform 0.25s ease !important;
-            box-shadow: 8px 0 24px rgba(0,0,0,0.15) !important;
           }
           .sidebar.mobile-open {
             transform: translateX(0);
+            box-shadow: 8px 0 24px rgba(0,0,0,0.15) !important;
           }
           .top-bar {
-            padding: 0 16px !important;
+            padding: 0 12px 0 6px !important;
+          }
+          .top-bar-title {
+            font-size: 17px;
+            margin-left: 4px;
           }
           .content-view {
-            padding: 16px !important;
-            padding-bottom: 84px !important;
+            padding: 8px 16px 84px !important;
             min-width: 0 !important;
             max-width: 100vw !important;
             overflow-x: hidden !important;
@@ -645,7 +685,7 @@ function AppShell() {
                   </svg>
                   Dashboard
                 </button>
-                <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => setActiveTab('BrainFeed')}>
+                <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={openBrainFeed}>
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="M12 6v12"/><path d="M6 12h12"/></svg>
                   BrainFeed
                 </button>
@@ -653,7 +693,7 @@ function AppShell() {
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M10 2h4M12 2v7M5 21h14M5 21l6-12h2l6 12M7 17h10"/>
                   </svg>
-                  AI Lab
+                  AI Labs
                 </button>
                 <button className={activeTab === 'tests' ? 'active' : ''} onClick={() => { setActiveTab('tests'); setTestSeriesFolder(null); }}>
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
@@ -718,15 +758,15 @@ function AppShell() {
         </aside>
       )}
 
-      <main className="main-content" style={{ padding: (isTestActive || isAnalysisPortalActive) ? '0' : '20px', ...(isAnalysisPortalActive ? { minWidth: 0 } : {}) }}>
-        {!isTestActive && !isAnalysisPortalActive && activeTab === 'dashboard' && (
-          <header className="top-bar" style={{ display: 'flex', alignItems: 'center', gap: '20px', background: 'none', border: 'none', boxShadow: 'none' }}>
+      <main className="main-content" style={{ padding: (isTestActive || isAnalysisPortalActive) ? '0' : '0 20px 20px', ...(isAnalysisPortalActive ? { minWidth: 0 } : {}) }}>
+        {!isTestActive && !isAnalysisPortalActive && (
+          <header className="top-bar">
             {isMobile && (
               <button
                 type="button"
                 onClick={() => setMobileSidebarOpen(true)}
-                style={{ ...utilityHeaderIconButton, border: '1px solid #e2e8f0', borderRadius: '10px', backgroundColor: '#fff' }}
-                title="Menu"
+                style={{ ...utilityHeaderIconButton, width: '44px', height: '44px', flexShrink: 0 }}
+                aria-label="Menu"
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f172a" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
@@ -734,9 +774,9 @@ function AppShell() {
               </button>
             )}
 
-            <div style={{ flex: 1 }} />
+            <RollingTitle text={pageTitle} />
 
-            <div className="top-bar-actions" style={{ gap: '20px', display: 'flex', alignItems: 'center' }}>
+            <div className="top-bar-actions" style={{ gap: isMobile ? '8px' : '20px', flexShrink: 0, display: 'flex', alignItems: 'center' }}>
               <NotificationBell
                 isOpen={showNotifications}
                 setIsOpen={setShowNotifications}
@@ -767,7 +807,7 @@ function AppShell() {
               <Dashboard setActiveTab={setActiveTab} setTestSeriesFolder={setTestSeriesFolder} onStartTest={startTestHandler} />
             } />
             <Route path="/statistics" element={<Statistics />} />
-            <Route path="/BrainFeed" element={<BrainFeed />} />
+            <Route path="/BrainFeed" element={<BrainFeed goToStart={brainFeedStarts} />} />
             <Route path="/aitests" element={<AiTests onStartTest={startTestHandler} />} />
             <Route path="/tests" element={
               <TestSeries 
@@ -846,7 +886,7 @@ function AppShell() {
             </svg>
             Dashboard
           </button>
-          <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={() => setActiveTab('BrainFeed')}>
+          <button className={activeTab === 'BrainFeed' ? 'active' : ''} onClick={openBrainFeed}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"/><path d="M12 6v12"/><path d="M6 12h12"/></svg>
             BrainFeed
           </button>
@@ -865,6 +905,21 @@ function AppShell() {
     </div>
   );
 }
+
+// Names in the top bar, by the (lower-case) path of the page.
+const PAGE_TITLES = {
+  dashboard: 'Dashboard',
+  brainfeed: 'BrainFeed',
+  tests: 'Test Series',
+  aitests: 'AI Labs',
+  library: 'Library',
+  statistics: 'Statistics',
+  profile: 'Profile',
+  recharge: 'Recharge',
+  'custom-builder': 'Custom Builder',
+  'pool-import': 'Pool Import',
+};
+const ADMIN_PAGES = ['custom-builder', 'pool-import']; // everybody else sees the Dashboard there
 
 // --- HOUSING STYLE OBJECT ARCHITECTURES ---
 const modalOverlay = { position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.6)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(4px)' };

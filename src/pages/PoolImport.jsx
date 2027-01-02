@@ -114,7 +114,6 @@ export default function PoolImport() {
   return (
     <div style={page}>
       <div style={{ marginBottom: '14px' }}>
-        <h2 style={h2}>Pool Import</h2>
         <p style={muted}>Admins only. Questions go into the shared pool: {mainTarget} main per chapter + level, the rest into reserve.</p>
       </div>
 
@@ -502,7 +501,6 @@ function ReviewTab({ subjects, chapterById, reloadCounts }) {
 // ---- styles ----
 const ACCENT = '#7065BA';
 const page = { maxWidth: '980px', margin: '0 auto', padding: '8px 4px 40px' };
-const h2 = { margin: 0, fontSize: '1.35rem', fontWeight: 800, color: '#0f172a' };
 const muted = { color: '#64748b', fontSize: '0.82rem', fontWeight: 600, margin: 0 };
 const panel = { background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '16px', boxShadow: '0 1px 3px rgba(15,23,42,0.04)' };
 const sectionTitle = { display: 'block', color: '#0f172a', marginBottom: '10px', fontSize: '0.95rem' };
