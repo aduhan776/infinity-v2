@@ -43,6 +43,7 @@ body {
   margin: 0;
   min-width: 100vw;
   min-height: 100vh;
+  min-height: 100dvh; /* the visible height, without the part behind a phone's address bar */
   max-width: 100vw;
   /* Ye ensure karega ki layout left se hi shuru ho */
   display: block; 

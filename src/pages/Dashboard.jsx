@@ -181,7 +181,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
       <style>{`
         .content-view {
           overflow-y: hidden !important;
-          height: calc(100vh - 48px) !important;
+          height: calc(100dvh - 48px) !important;
           display: flex !important;
           flex-direction: column !important;
           padding: 24px 32px !important;
@@ -191,7 +191,7 @@ const Dashboard = ({ setActiveTab, setTestSeriesFolder, onStartTest }) => {
           .content-view {
             overflow-y: auto !important;
             height: auto !important;
-            min-height: calc(100vh - 48px) !important;
+            min-height: calc(100dvh - 48px) !important;
           }
         }
         .nx-explore-btn:hover { background: #6157A8 !important; }

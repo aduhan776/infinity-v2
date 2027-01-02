@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'; 
+import React, { useState, useEffect, useRef } from 'react'; 
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import BrainFeed from './pages/BrainFeed';
 import Dashboard from './pages/Dashboard';
@@ -60,6 +60,12 @@ function AppShell() {
     setBrainFeedStarts(n => n + 1);
   };
   const pageTitle = (ADMIN_PAGES.includes(activeTab) && !isAdmin ? null : PAGE_TITLES[activeTab.toLowerCase()]) ?? PAGE_TITLES.dashboard;
+
+  // Every page opens at its top, not where the page before it was scrolled to.
+  const contentRef = useRef(null);
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [location.pathname]);
 
   // --- CORE SYSTEM APPLICATION STATES ---
   // 🧭 isTestActive is now derived from the URL, not separate state — a
@@ -415,7 +421,17 @@ function AppShell() {
           --bg-dark: #ffffff !important;
           --bg-light: #ffffff !important;
         }
+        /* The app is exactly as tall as the visible screen and never moves; only
+           .content-view scrolls. 100vh is wrong for this: on a phone it is the
+           height without the address bar, so the whole app could be pushed up
+           and its top bar was gone. */
         .app-container {
+          position: fixed;
+          inset: 0;
+          width: auto !important;
+          height: auto !important;
+          overflow: hidden !important;
+          overflow: clip !important;
           background-color: #ffffff !important;
         }
         .sidebar {
@@ -468,6 +484,9 @@ function AppShell() {
           stroke: #ffffff !important;
         }
         .main-content {
+          min-height: 0;
+          overflow: hidden;
+          overflow: clip;
           background-color: #ffffff !important;
         }
         /* The bar on top of every page. It reaches over the side padding of
@@ -512,7 +531,7 @@ function AppShell() {
             position: fixed !important;
             top: 0 !important;
             left: 0 !important;
-            height: 100vh !important;
+            height: 100% !important;
             z-index: 2000 !important;
             transform: translateX(-100%);
             transition: transform 0.25s ease !important;
@@ -547,7 +566,6 @@ function AppShell() {
           .app-container {
             min-width: 0 !important;
             max-width: 100vw !important;
-            overflow-x: hidden !important;
           }
           .bottom-tab-bar {
             display: flex !important;
@@ -798,7 +816,7 @@ function AppShell() {
           </header>
         )}
 
-        <section className={`content-view${isAnalysisPortalActive ? ' analysis-view' : ''}`} style={{ height: (isTestActive || isAnalysisPortalActive) ? '100vh' : 'auto' }}>
+        <section ref={contentRef} className={`content-view${isAnalysisPortalActive ? ' analysis-view' : ''}`} style={{ height: (isTestActive || isAnalysisPortalActive) ? '100%' : 'auto' }}>
           <Routes>
             <Route path="/" element={
               <Dashboard setActiveTab={setActiveTab} setTestSeriesFolder={setTestSeriesFolder} onStartTest={startTestHandler} />
