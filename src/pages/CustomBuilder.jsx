@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import useOnce from '../hooks/useOnce';
 import { supabase } from '../supabaseClient'; 
 
 const CustomBuilder = ({ onStartTest }) => {
@@ -207,7 +208,8 @@ const CustomBuilder = ({ onStartTest }) => {
   };
 
   // --- 🎯 CLOUD MOVE PIPELINE ---
-  const handleMoveToOfficialSeries = async (testObj) => {
+  const once = useOnce();
+  const handleMoveToOfficialSeries = once(async (testObj) => {
     if (!selectedMoveCategory || !selectedMoveSeries || !selectedMoveSection) {
       alert("Please ensure Category, Series, and Section paths are fully specified.");
       return;
@@ -250,7 +252,7 @@ const CustomBuilder = ({ onStartTest }) => {
       console.error("Cloud alignment migration breakdown:", err);
       alert("Database Error: Failed to transmit test packet configurations onto the cloud.");
     }
-  };
+  });
 
   const handleDeleteTest = (id) => {
     if (window.confirm("Are you sure you want to delete this custom blueprint configuration?")) {

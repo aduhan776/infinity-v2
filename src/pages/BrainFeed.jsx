@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import useOnce from '../hooks/useOnce';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient'; 
 import { authFetch } from '../utils/apiClient';
@@ -725,7 +726,8 @@ const BrainFeed = ({ goToStart = 0 }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isFeedActive, currentIdx, selectedAnswers, questions, showEndModal, showExitWarning, loading, isReportOpen]);
 
-  const fetchBrainFeedPacket = async (isLoadMore = false) => {
+  const once = useOnce();
+  const fetchBrainFeedPacket = once(async (isLoadMore = false) => {
     // Fresh session: built from the form. Load More: the running session's
     // own exam/topic and labels, whatever the form shows now.
     let target;
@@ -818,7 +820,7 @@ const BrainFeed = ({ goToStart = 0 }) => {
     } finally {
       if (!waiting) setLoading(false);
     }
-  };
+  });
 
   const handleNextCard = () => {
     if (selectedAnswers[currentIdx] === undefined) {

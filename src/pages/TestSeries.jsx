@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import useOnce from '../hooks/useOnce';
 import { supabase } from '../supabaseClient'; 
 import useAdmin from '../hooks/useAdmin'; // 🎯 Custom Hook Linked
 import useBackClose from '../hooks/useBackClose';
@@ -293,7 +294,8 @@ const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFol
   };
 
   // --- ADMINISTRATIVE WRITE HOOKS INTO THE FLAT TREE ---
-  const handleAddCategory = async () => {
+  const once = useOnce();
+  const handleAddCategory = once(async () => {
     if (!newCatName.trim()) return;
     try {
       const { error } = await supabase
@@ -310,9 +312,9 @@ const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFol
     } catch (err) {
       console.error(err);
     }
-  };
+  });
 
-  const handleAddTestSeries = async (catName) => {
+  const handleAddTestSeries = once(async (catName) => {
     const seriesName = prompt("Enter New Test Series Title (e.g., 2026 Test Series, 2027 Batch):");
     if (!seriesName || !seriesName.trim()) return;
 
@@ -330,9 +332,9 @@ const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFol
     } catch (err) {
       console.error(err);
     }
-  };
+  });
 
-  const handleAddNewSectionTab = async () => {
+  const handleAddNewSectionTab = once(async () => {
     if (!newSectionName.trim()) return;
     try {
       const { error } = await supabase
@@ -352,12 +354,12 @@ const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFol
     } catch (err) {
       console.error(err);
     }
-  };
+  });
 
   // 🗂️ Creates a new sub-group placeholder inside the current section tab —
   // same "empty row until an actual test gets added under it" pattern as
   // handleAddNewSectionTab, one nesting level deeper.
-  const handleAddNewSubGroup = async () => {
+  const handleAddNewSubGroup = once(async () => {
     if (!newSubGroupName.trim()) return;
     try {
       const { error } = await supabase
@@ -378,7 +380,7 @@ const TestSeries = ({ goToStart = 0, onStartTest, selectedFolder, setSelectedFol
     } catch (err) {
       console.error(err);
     }
-  };
+  });
 
   const toggleEnrollSeries = async (seriesName) => {
     try {

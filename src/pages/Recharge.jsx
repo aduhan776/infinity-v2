@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import useOnce from '../hooks/useOnce';
 import { authFetch } from '../utils/apiClient';
 import { supabase } from '../supabaseClient';
 import { useUserData } from '../context/UserDataContext';
@@ -171,6 +172,9 @@ export default function Recharge() {
     }
   }, [customValid, customAmountNum, verifyPayment]);
 
+  const once = useOnce();
+  const payOnce = once(startPayment);
+
   const noticeColors = {
     success: { bg: '#ecfdf5', border: '#a7f3d0', title: '#047857' },
     error: { bg: '#fef2f2', border: '#fecaca', title: '#b91c1c' },
@@ -228,7 +232,7 @@ export default function Recharge() {
                   <button
                     type="button"
                     disabled={!!busyCode}
-                    onClick={() => startPayment(p)}
+                    onClick={() => payOnce(p)}
                     style={{ ...payBtn, background: popular ? ACCENT : '#0f172a', opacity: busyCode && !busy ? 0.55 : 1, cursor: busyCode ? 'not-allowed' : 'pointer' }}
                   >
                     {busy ? 'Opening...' : `Pay ₹${p.priceInr}`}
@@ -267,7 +271,7 @@ export default function Recharge() {
                 <button
                   type="button"
                   disabled={!!busyCode || !customValid}
-                  onClick={() => startPayment(customPack)}
+                  onClick={() => payOnce(customPack)}
                   style={{ ...payBtn, width: 'auto', marginTop: 0, padding: '11px 18px', background: '#0f172a', opacity: (!customValid || (busyCode && busyCode !== customPack.code)) ? 0.5 : 1, cursor: (!customValid || busyCode) ? 'not-allowed' : 'pointer' }}
                 >
                   {busyCode === customPack.code ? 'Opening...' : customValid ? `Pay ₹${customAmountNum}` : 'Pay'}
