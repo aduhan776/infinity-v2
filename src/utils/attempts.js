@@ -33,6 +33,7 @@ async function request(path, body) {
   const error = new Error(data?.error || 'The server is busy right now. Please try again in a moment.');
   error.status = res.status;
   error.attemptIdUsed = !!data?.attemptIdUsed;
+  error.isLimit = !!data?.limit; // trying again does not help, the text says what does
   throw error;
 }
 

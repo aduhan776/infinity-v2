@@ -446,16 +446,22 @@ const TestPortal = ({ testData, onExit }) => {
   // ☁️ The paused copy on the server ("Paused tests" in the Library). Saved every
   // 60 seconds, when the app goes to the background, and when the student pauses
   // or leaves. Returns false when it did not work.
-  // evenIfEmpty: "Save for later" also keeps a test without any answer.
-  const syncDraftToCloud = useCallback(async (evenIfEmpty = false) => {
+  // forLater: the student pressed "Save for later". That also keeps a test without
+  // any answer, and deletes the oldest paused test when there are too many; the
+  // automatic saving never does.
+  // pauseLimit: the server's text when this test cannot be paused (too big).
+  const [pauseLimit, setPauseLimit] = useState('');
+  const pauseLimitRef = useRef('');
+  const syncDraftToCloud = useCallback(async (forLater = false) => {
     const snapshot = stateRef.current;
     if (!hasStartedRef.current || snapshot.isSubmitting || !attemptIdRef.current || isPreviewTest(data.id)) return false;
-    if (!evenIfEmpty && !hasAnswers(snapshot.answers)) return false;
+    if (!forLater && !hasAnswers(snapshot.answers)) return false;
     const send = async () => {
       const res = await authFetch(`${import.meta.env.VITE_API_BASE_URL}/api/tests/save-draft`, {
         method: 'POST',
         body: JSON.stringify({
           testId: data.id,
+          makeRoom: forLater,
           attemptId: attemptIdRef.current,
           title: data.title,
           timeLeft: Math.floor(snapshot.globalTimeLeft / 60),
@@ -484,6 +490,9 @@ const TestPortal = ({ testData, onExit }) => {
         attemptIdRef.current = newAttemptId(data.id);
         saved = await send();
       }
+      pauseLimitRef.current = saved.limit ? saved.error : '';
+      setPauseLimit(pauseLimitRef.current);
+      if (saved.full) return false; // 50 paused tests already: this one stays on the device until "Save for later"
       if (!saved.success) throw new Error(saved.error);
       syncedRef.current = true;
       return true;
@@ -574,6 +583,7 @@ const TestPortal = ({ testData, onExit }) => {
     setIsSavingForLater(false);
     if (!saved) {
       flushAutosave();
+      if (pauseLimitRef.current) return; // the window already says why
       alert("Your test could not be saved. Please check your internet connection and try again.\n\nYour answers are safe on this page.");
       return;
     }
@@ -680,7 +690,7 @@ const TestPortal = ({ testData, onExit }) => {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
       setSubmitNote('');
-      alert(`Your test is not submitted yet.\n\n${err.message}\n\nYour answers are safe on this page. Please submit again.`);
+      alert(`Your test is not submitted yet.\n\n${err.message}${err.isLimit ? '' : '\n\nYour answers are safe on this page. Please submit again.'}`);
       return;
     }
 
@@ -769,6 +779,10 @@ const TestPortal = ({ testData, onExit }) => {
       // Hard ceiling: block anything absurdly large before we even try to process it
       if (file.size > MAX_UPLOAD_BYTES) {
         alert(`"${file.name}" is over 10MB and can't be uploaded. Please choose a smaller file.`);
+        return;
+      }
+      if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
+        alert(`"${file.name}" can't be uploaded. Only photos and PDF files are allowed.`);
         return;
       }
 
@@ -1353,6 +1367,11 @@ const TestPortal = ({ testData, onExit }) => {
               <div style={styles.sumCard}><span>Not answered</span><strong style={{color:'#64748b'}}>{unattemptedCount}</strong></div>
               <div style={styles.sumCard}><span>Marked for review</span><strong style={{color:'#f59e0b'}}>{reviewCount}</strong></div>
             </div>
+            {Object.values(uploads).some(files => files?.length) && (
+              <p style={{ margin: '18px 0 0', fontSize: '0.82rem', lineHeight: 1.5, color: '#64748b', fontWeight: 500 }}>
+                The photos you uploaded may not be found in the analysis of this test later, but your analysis will remain intact.
+              </p>
+            )}
             <div style={{marginTop:'35px', display:'flex', gap:'12px'}}>
               <button onClick={() => setShowSummary(false)} style={{...styles.secBtnSmall, flex:1, height:'48px'}}>Review Questions</button>
               <button onClick={handleFinalSubmit} disabled={isSubmitting} style={{...styles.priBtn, flex:1.5, fontSize:'1rem', ...(isSubmitting ? {opacity:0.6, cursor:'not-allowed'} : {})}}>Submit Test</button>
@@ -1363,12 +1382,12 @@ const TestPortal = ({ testData, onExit }) => {
 
       {isPaused && (
         <TestBox
-          title="Test paused"
-          text="Do you want to save this test and finish it later?"
-          note={questions.some(isWritten) ? "Photos you uploaded are not saved. You will have to upload them again when you continue." : null}
+          title={pauseLimit ? 'This test cannot be paused' : 'Test paused'}
+          text={pauseLimit || 'Do you want to save this test and finish it later?'}
+          note={!pauseLimit && questions.some(isWritten) ? "Photos you uploaded are not saved. You will have to upload them again when you continue." : null}
           actions={[
-            { label: isSavingForLater ? 'Saving...' : 'Save for later', onClick: handleSaveForLater, disabled: isSavingForLater, primary: true },
-            { label: 'Continue test', onClick: () => setIsPaused(false) }
+            { label: isSavingForLater ? 'Saving...' : 'Save for later', onClick: handleSaveForLater, disabled: isSavingForLater || !!pauseLimit, primary: !pauseLimit },
+            { label: 'Continue test', onClick: () => setIsPaused(false), primary: !!pauseLimit }
           ]}
         />
       )}

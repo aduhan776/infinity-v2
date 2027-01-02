@@ -13,6 +13,8 @@ import { supabase } from '../supabaseClient';
 
 const ACCENT = '#7065BA';
 
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // the same limit as the storage bucket
+
 const MobileUpload = () => {
   const [status, setStatus] = useState('checking'); // checking | ready | expired | finished
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -136,6 +138,11 @@ const MobileUpload = () => {
   const uploadOne = async (file, slotIndex) => {
     try {
       const isImage = file.type.startsWith('image/');
+      const problem = !isImage && file.type !== 'application/pdf' ? 'only photos and PDF files are allowed' : file.size > MAX_FILE_BYTES ? 'over 10 MB' : '';
+      if (problem) {
+        setFiles(prev => prev.map((f, i) => (i === slotIndex ? { ...f, state: 'failed', problem } : f)));
+        return;
+      }
       const body = isImage ? await compressImage(file) : file;
       const sendName = isImage ? (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg' : file.name;
       const sendType = isImage ? 'image/jpeg' : file.type;
@@ -249,7 +256,7 @@ const MobileUpload = () => {
                       ...listState,
                       color: f.state === 'done' ? '#059669' : f.state === 'failed' ? '#dc2626' : '#64748b'
                     }}>
-                      {f.state === 'done' ? 'Sent' : f.state === 'failed' ? 'Failed' : 'Sending...'}
+                      {f.state === 'done' ? 'Sent' : f.state === 'failed' ? `Failed${f.problem ? `: ${f.problem}` : ''}` : 'Sending...'}
                     </span>
                   </div>
                 ))}
